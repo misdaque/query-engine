@@ -9,7 +9,7 @@ import java.time.Duration;
  * retrieval, template reuse, and Redis sessions.
  */
 @ConfigurationProperties("nl2sql")
-public record Settings(
+public record QueryEngineProperties(
         Db knowledgeDb,
         Db businessDb,
         Provider provider,

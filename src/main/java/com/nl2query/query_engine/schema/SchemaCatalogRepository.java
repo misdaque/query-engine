@@ -1,8 +1,8 @@
 package com.nl2query.query_engine.schema;
 
-import static com.nl2query.query_engine.schema.DemoSchema.*;
+import static com.nl2query.query_engine.schema.SchemaAllowlist.*;
 
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,11 +16,11 @@ import java.util.*;
  * may use.
  */
 @Repository
-public class Catalog {
+public class SchemaCatalogRepository {
     private final JdbcTemplate db;
     private final String model;
 
-    public Catalog(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db, Settings settings) {
+    public SchemaCatalogRepository(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db, QueryEngineProperties settings) {
         this.db = db;
         model = settings.provider().identity();
     }

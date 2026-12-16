@@ -1,8 +1,8 @@
 package com.nl2query.query_engine.audit;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.execution.Query;
-import com.nl2query.query_engine.schema.Catalog.Version;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.execution.ParameterizedQuery;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -57,7 +57,7 @@ public class QueryAuditService {
             UUID parentQueryId,
             Version version,
             String status,
-            Query executed,
+            ParameterizedQuery executed,
             int rowCount,
             long executionTimeMs,
             Double similarityScore,
@@ -75,11 +75,11 @@ public class QueryAuditService {
                                             rs.getLong("schema_version"),
                                             rs.getLong("policy_version"),
                                             rs.getString("embedding_model_version"));
-                            Query query = null;
+                            ParameterizedQuery query = null;
                             if (rs.getString("executed_sql") != null
                                     && rs.getString("types") != null) {
                                 query =
-                                        new Query(
+                                        new ParameterizedQuery(
                                                 rs.getString("executed_sql"),
                                                 json.readerFor(
                                                                 new TypeReference<
@@ -114,7 +114,7 @@ public class QueryAuditService {
                         user)
                 .stream()
                 .findFirst()
-                .orElseThrow(Problem::missing);
+                .orElseThrow(ApiException::missing);
     }
 
     @Transactional("knowledgeTransactionManager")
@@ -125,7 +125,7 @@ public class QueryAuditService {
             UUID template,
             Double score,
             String model,
-            Query query,
+            ParameterizedQuery query,
             Map<String, Object> signature,
             int rows,
             long executionMs,
@@ -151,7 +151,7 @@ public class QueryAuditService {
                         executionMs,
                         totalMs,
                         id);
-        if (updates != 1) throw Problem.unavailable("Query history");
+        if (updates != 1) throw ApiException.unavailable("Query history");
         if (template != null)
             db.update(
                     "update sql_templates set reuse_count=reuse_count+1,last_used_at=now() where"
@@ -165,7 +165,7 @@ public class QueryAuditService {
                     parent);
     }
 
-    public void fail(UUID id, Problem error, long elapsed) {
+    public void fail(UUID id, ApiException error, long elapsed) {
         String status =
                 switch (error.code) {
                     case "CLARIFICATION_REQUIRED", "REJECTED", "TIMEOUT" -> error.code;

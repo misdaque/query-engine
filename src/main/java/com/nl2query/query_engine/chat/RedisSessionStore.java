@@ -1,7 +1,7 @@
 package com.nl2query.query_engine.chat;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -17,10 +17,10 @@ import java.util.*;
  * existence, trims message history, and refreshes the idle timeout atomically.
  */
 @Service
-public class ConversationService {
+public class RedisSessionStore {
     private final StringRedisTemplate redis;
     private final JsonMapper json;
-    private final Settings.Session config;
+    private final QueryEngineProperties.Session config;
     private static final DefaultRedisScript<List> ACTIVITY =
             new DefaultRedisScript<>(
                     """
@@ -40,7 +40,7 @@ public class ConversationService {
                     """,
                     List.class);
 
-    public ConversationService(StringRedisTemplate redis, Settings config, JsonMapper json) {
+    public RedisSessionStore(StringRedisTemplate redis, QueryEngineProperties config, JsonMapper json) {
         this.redis = redis;
         this.config = config.session();
         this.json = json;
@@ -53,7 +53,7 @@ public class ConversationService {
 
     private String suffix(String user, UUID session) {
         if (user == null || !user.matches("[A-Za-z0-9_-]{1,64}") || session == null)
-            throw Problem.invalid();
+            throw ApiException.invalid();
         return "{" + user + ":" + session + "}";
     }
 
@@ -64,7 +64,7 @@ public class ConversationService {
             redis.opsForValue().set(key, user, config.idleTtl());
             return new Session(id, config.idleTtl().toSeconds());
         } catch (RuntimeException e) {
-            throw Problem.unavailable("Redis session store");
+            throw ApiException.unavailable("Redis session store");
         }
     }
 
@@ -81,9 +81,9 @@ public class ConversationService {
                             String.valueOf(config.maxMessages()),
                             json.writeValueAsString(message));
         } catch (RuntimeException e) {
-            throw Problem.unavailable("Redis session store");
+            throw ApiException.unavailable("Redis session store");
         }
-        if (result == null || result.contains("missing")) throw Problem.missing();
+        if (result == null || result.contains("missing")) throw ApiException.missing();
         return result.stream().map(value -> json.readTree(value.toString())).toList();
     }
 }

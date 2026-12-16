@@ -5,14 +5,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.nl2query.query_engine.audit.QueryAuditService;
-import com.nl2query.query_engine.cache.SemanticCache;
-import com.nl2query.query_engine.common.Errors;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.cache.SqlTemplateCache;
+import com.nl2query.query_engine.common.ApiExceptionHandler;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.SqlGenerator;
 import com.nl2query.query_engine.model.EmbeddingService;
-import com.nl2query.query_engine.retrieval.SchemaRetriever;
-import com.nl2query.query_engine.schema.Catalog;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.security.IntentGuard;
 
 import org.junit.jupiter.api.Test;
@@ -28,11 +28,11 @@ import java.util.*;
 class GuestQueryTest {
     @Test
     void guestRequestsValidateAndExecuteWithoutRedis() throws Exception {
-        var sessions = mock(ConversationService.class);
+        var sessions = mock(RedisSessionStore.class);
         var history = mock(QueryAuditService.class);
-        var catalog = mock(Catalog.class);
+        var catalog = mock(SchemaCatalogRepository.class);
         var embeddings = mock(EmbeddingService.class);
-        var cache = mock(SemanticCache.class);
+        var cache = mock(SqlTemplateCache.class);
         var executor = mock(QueryExecutor.class);
         var chat =
                 new ChatOrchestrator(
@@ -42,20 +42,20 @@ class GuestQueryTest {
                         new IntentGuard(),
                         embeddings,
                         cache,
-                        mock(SchemaRetriever.class),
+                        mock(QueryContextRetriever.class),
                         mock(SqlGenerator.class),
                         new SqlValidator(),
                         executor,
-                        mock(Settings.class));
+                        mock(QueryEngineProperties.class));
         var mvc =
                 MockMvcBuilders.standaloneSetup(new ChatController(chat, sessions, history))
-                        .setControllerAdvice(new Errors())
+                        .setControllerAdvice(new ApiExceptionHandler())
                         .build();
-        var version = new Catalog.Version(1, 1, "test");
+        var version = new SchemaCatalogRepository.Version(1, 1, "test");
         when(catalog.version()).thenReturn(version);
         when(catalog.access(version))
                 .thenReturn(
-                        new Catalog.Access(
+                        new SchemaCatalogRepository.Access(
                                 version,
                                 Map.of("hr.employee123", Map.of("employee_id", "int4")),
                                 List.of(),
@@ -63,11 +63,11 @@ class GuestQueryTest {
         var id = UUID.randomUUID();
         when(history.begin(eq("guest"), any(UUID.class), anyString(), isNull(), eq(version)))
                 .thenReturn(id);
-        var query = new Query("SELECT COUNT(*) FROM hr.employee123", Map.of(), Map.of());
-        var hit = new SemanticCache.Hit(UUID.randomUUID(), 1.0, query);
+        var query = new ParameterizedQuery("SELECT COUNT(*) FROM hr.employee123", Map.of(), Map.of());
+        var hit = new SqlTemplateCache.Hit(UUID.randomUUID(), 1.0, query);
         when(embeddings.question("Count employees")).thenReturn("vector");
         when(cache.search(eq("Count employees"), any(), eq("vector"), eq(version)))
-                .thenReturn(new SemanticCache.Search(hit, List.of(), "MATCH"));
+                .thenReturn(new SqlTemplateCache.Search(hit, List.of(), "MATCH"));
         when(cache.active(hit, version)).thenReturn(true);
         when(executor.execute(any()))
                 .thenReturn(new QueryExecutor.Result(List.of("count"), List.of(List.of(6)), false));

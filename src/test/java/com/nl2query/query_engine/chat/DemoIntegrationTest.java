@@ -4,10 +4,10 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.nl2query.query_engine.cache.*;
-import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.model.*;
-import com.nl2query.query_engine.schema.Catalog;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.schema.SchemaSynchronizationService;
 
 import org.junit.jupiter.api.Test;
@@ -41,15 +41,15 @@ import java.util.*;
         })
 @EnabledIfEnvironmentVariable(named = "NLTEST_SUFFIX", matches = "[a-z0-9]{6,16}")
 class DemoIntegrationTest {
-    @MockitoBean OpenAiClient provider;
+    @MockitoBean OpenAiCompatibleClient provider;
     @Autowired JsonMapper json;
-    @Autowired com.nl2query.query_engine.config.Settings settings;
-    @Autowired SemanticCache semantic;
-    @Autowired Catalog catalog;
+    @Autowired com.nl2query.query_engine.config.QueryEngineProperties settings;
+    @Autowired SqlTemplateCache semantic;
+    @Autowired SchemaCatalogRepository catalog;
     @Autowired EmbeddingService embeddingService;
     @Autowired SqlValidator validator;
     @Autowired QueryExecutor executor;
-    @Autowired ConversationService conversations;
+    @Autowired RedisSessionStore conversations;
     @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
     @Autowired SchemaSynchronizationService sync;
 
@@ -184,7 +184,7 @@ class DemoIntegrationTest {
         session = call("/api/v1/sessions", Map.of("userId", user), 200).get("sessionId").asString();
         var current = catalog.version();
         var policy = catalog.access(current);
-        var all = new Query("SELECT employee_id FROM hr.employee123", Map.of(), Map.of());
+        var all = new ParameterizedQuery("SELECT employee_id FROM hr.employee123", Map.of(), Map.of());
         var capped = executor.execute(validator.validate(all, policy));
         assertThat(capped.truncated()).isTrue();
         assertThat(capped.rows()).hasSize(2);
@@ -204,27 +204,27 @@ class DemoIntegrationTest {
         assertThat(rate(repeat, 5).get("templateId")).isEqualTo(feedback.get("templateId"));
         assertThat(db.queryForObject("select acceptance_count from sql_templates", Integer.class))
                 .isEqualTo(2);
-        var parsed = EmployeeGrammar.extract(original);
+        var parsed = EmployeeQueryParser.extract(original);
         var vector = embeddingService.question(original);
         var exactConfig =
-                new com.nl2query.query_engine.config.Settings(
+                new com.nl2query.query_engine.config.QueryEngineProperties(
                         settings.knowledgeDb(),
                         settings.businessDb(),
                         settings.provider(),
                         settings.execution(),
                         settings.retrieval(),
-                        new com.nl2query.query_engine.config.Settings.Semantic(true, true, 5, 0.90),
+                        new com.nl2query.query_engine.config.QueryEngineProperties.Semantic(true, true, 5, 0.90),
                         settings.session());
-        var exact = new SemanticCache(db, json, exactConfig);
+        var exact = new SqlTemplateCache(db, json, exactConfig);
         assertThat(exact.search(original, parsed, vector, current).outcome())
                 .isEqualTo("EXACT_MATCH");
-        var stale = new Catalog.Version(current.schema(), current.policy() + 1, current.model());
+        var stale = new SchemaCatalogRepository.Version(current.schema(), current.policy() + 1, current.model());
         assertThat(semantic.lookup(parsed, vector, stale).hit()).isNull();
         assertThat(
                         semantic.lookup(
                                         parsed,
                                         vector,
-                                        new Catalog.Version(
+                                        new SchemaCatalogRepository.Version(
                                                 current.schema(),
                                                 current.policy(),
                                                 "another-model"))
@@ -287,11 +287,11 @@ class DemoIntegrationTest {
 
         // Force a cache miss and simulate a provider outage in this disposable database.
         db.update("update schema_embeddings set is_active=false");
-        doThrow(Problem.unavailable("test provider")).when(provider).embed(anyList());
+        doThrow(ApiException.unavailable("test provider")).when(provider).embed(anyList());
         assertThat(rate(refined, 5).get("templateStatus").asString()).isEqualTo("EXAMPLE_ONLY");
-        assertThatThrownBy(sync::sync).isInstanceOf(Problem.class);
+        assertThatThrownBy(sync::sync).isInstanceOf(ApiException.class);
         assertThat(catalog.version()).isEqualTo(current);
-        assertThatThrownBy(() -> embeddingService.question("unseen")).isInstanceOf(Problem.class);
+        assertThatThrownBy(() -> embeddingService.question("unseen")).isInstanceOf(ApiException.class);
     }
 
     private String success(String sql, Object parameters) {

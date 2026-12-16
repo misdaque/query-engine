@@ -3,11 +3,11 @@ package com.nl2query.query_engine.schema;
 import java.util.*;
 
 /**
- * Defines the four approved demo tables, their aliases and columns, the allowed foreign key
+ * Defines the approved demo tables, their aliases and columns, the allowed foreign key
  * relationships, and the student percentage formula used during ingestion and validation.
  */
-public final class DemoSchema {
-    private DemoSchema() {}
+public final class SchemaAllowlist {
+    private SchemaAllowlist() {}
 
     public static final String EMPLOYEE = "hr.employee123",
             STUDENT = "academic.student",
@@ -74,9 +74,12 @@ public final class DemoSchema {
                                             "subject",
                                             "marks_obtained",
                                             "max_marks")),
-                    TEACHERS, new Table("Teachers",
-                    "Teachers", List.of("Teachers", "Faculty", "Guru"),
-                            List.of("teachers_id")));
+                    TEACHERS,
+                            new Table(
+                                    "Teachers",
+                                    "Teachers",
+                                    List.of("Teachers", "Faculty", "Guru"),
+                                    List.of("teachers_id")));
 
     /**
      * Defines a directed foreign key relationship and the shared column name used to build its

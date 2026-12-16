@@ -1,10 +1,10 @@
 package com.nl2query.query_engine.schema;
 
-import static com.nl2query.query_engine.schema.DemoSchema.*;
+import static com.nl2query.query_engine.schema.SchemaAllowlist.*;
 import static com.nl2query.query_engine.schema.SchemaIngestionService.*;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.model.EmbeddingService;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -28,7 +28,7 @@ public class SchemaSynchronizationService {
     private final TransactionTemplate tx;
     private final SchemaIngestionService metadata;
     private final EmbeddingService embeddings;
-    private final Settings.Provider model;
+    private final QueryEngineProperties.Provider model;
     private final JsonMapper json;
 
     public SchemaSynchronizationService(
@@ -36,7 +36,7 @@ public class SchemaSynchronizationService {
             @Qualifier("knowledgeTransactionManager") PlatformTransactionManager manager,
             SchemaIngestionService metadata,
             EmbeddingService embeddings,
-            Settings settings,
+            QueryEngineProperties settings,
             JsonMapper json) {
         this.db = db;
         tx = new TransactionTemplate(manager);
@@ -83,7 +83,7 @@ public class SchemaSynchronizationService {
         if (dimensions.size() != 2
                 || dimensions.stream()
                         .anyMatch(d -> !d.equals("vector(" + model.dimensions() + ")")))
-            throw Problem.unavailable("Database vector dimensions do not match configuration");
+            throw ApiException.unavailable("Database vector dimensions do not match configuration");
     }
 
     public synchronized Report sync() {
@@ -102,7 +102,7 @@ public class SchemaSynchronizationService {
                 status -> {
                     db.execute("lock table schema_version in share row exclusive mode");
                     if (!current().equals(active))
-                        throw new Problem(409, "CONCURRENT_SYNC", "Schema changed. Retry sync.");
+                        throw new ApiException(409, "CONCURRENT_SYNC", "Schema changed. Retry sync.");
                     long version = active.version();
                     boolean bootstrap =
                             version == 1 && active.tables() == 0 && active.chunks() == 0;

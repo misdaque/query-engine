@@ -1,7 +1,7 @@
 package com.nl2query.query_engine.execution;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.*;
@@ -21,10 +21,10 @@ import java.util.*;
 public class QueryExecutor {
     private final JdbcTemplate business;
     private final NamedParameterJdbcTemplate named;
-    private final Settings.Execution limits;
+    private final QueryEngineProperties.Execution limits;
 
     public QueryExecutor(
-            @Qualifier("businessJdbcTemplate") JdbcTemplate business, Settings config) {
+            @Qualifier("businessJdbcTemplate") JdbcTemplate business, QueryEngineProperties config) {
         this.business = business;
         named = new NamedParameterJdbcTemplate(business);
         limits = config.execution();
@@ -42,7 +42,7 @@ public class QueryExecutor {
         business.execute("SET LOCAL statement_timeout = " + limits.statementTimeoutMs());
         business.execute("SET LOCAL search_path = pg_catalog");
         if (!"on".equals(business.queryForObject("SHOW transaction_read_only", String.class)))
-            throw Problem.unavailable("Read-only transaction");
+            throw ApiException.unavailable("Read-only transaction");
         try {
             return named.execute(
                     query.sql(),
@@ -77,10 +77,10 @@ public class QueryExecutor {
             if (e instanceof QueryTimeoutException
                     || e.getMostSpecificCause() instanceof java.sql.SQLException sql
                             && "57014".equals(sql.getSQLState()))
-                throw new Problem(504, "TIMEOUT", "Query exceeded its time limit.");
+                throw new ApiException(504, "TIMEOUT", "Query exceeded its time limit.");
             if (e instanceof org.springframework.jdbc.BadSqlGrammarException)
-                throw new Problem(422, "INVALID_QUERY", "Unsupported query expression.");
-            throw Problem.unavailable("Business execution");
+                throw new ApiException(422, "INVALID_QUERY", "Unsupported query expression.");
+            throw ApiException.unavailable("Business execution");
         }
     }
 }

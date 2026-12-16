@@ -1,8 +1,8 @@
 package com.nl2query.query_engine.schema;
 
-import static com.nl2query.query_engine.schema.DemoSchema.*;
+import static com.nl2query.query_engine.schema.SchemaAllowlist.*;
 
-import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.common.ApiException;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -72,7 +72,7 @@ public class SchemaIngestionService {
                 var spec = TABLES.get(table);
                 String comment;
                 try (var tables = meta.getTables(null, schema, name, new String[] {"TABLE"})) {
-                    if (!tables.next()) throw Problem.unavailable("Missing table " + table);
+                    if (!tables.next()) throw ApiException.unavailable("Missing table " + table);
                     comment = Objects.toString(tables.getString("REMARKS"), "");
                 }
                 var pk = new HashSet<String>();
@@ -80,7 +80,7 @@ public class SchemaIngestionService {
                     while (keys.next()) pk.add(keys.getString("COLUMN_NAME"));
                 }
                 if (!pk.equals(Set.of(spec.columns().getFirst())))
-                    throw Problem.unavailable("Unexpected primary key");
+                    throw ApiException.unavailable("Unexpected primary key");
                 var foreign = new HashSet<String>();
                 var groups = new TreeMap<String, List<Link>>();
                 try (var keys = meta.getImportedKeys(null, schema, name)) {
@@ -123,7 +123,7 @@ public class SchemaIngestionService {
                     }
                 }
                 if (columns.size() != spec.columns().size())
-                    throw Problem.unavailable("Missing demo columns");
+                    throw ApiException.unavailable("Missing demo columns");
                 columns.sort(Comparator.comparingInt(Column::position));
                 var text =
                         new StringBuilder(
@@ -156,10 +156,10 @@ public class SchemaIngestionService {
                 chunks.add(new Chunk(table, columns, text.toString()));
             }
             if (!constraints.keySet().containsAll(LINKS))
-                throw Problem.unavailable("Missing approved foreign keys");
+                throw ApiException.unavailable("Missing approved foreign keys");
             return new Snapshot(connection.getCatalog(), chunks, constraints);
         } catch (SQLException e) {
-            throw Problem.unavailable("Business metadata");
+            throw ApiException.unavailable("Business metadata");
         }
     }
 }
