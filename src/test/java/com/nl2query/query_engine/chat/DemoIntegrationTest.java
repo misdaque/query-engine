@@ -1,0 +1,302 @@
+package com.nl2query.query_engine.chat;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+import com.nl2query.query_engine.cache.*;
+import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.execution.*;
+import com.nl2query.query_engine.model.*;
+import com.nl2query.query_engine.schema.Catalog;
+import com.nl2query.query_engine.schema.SchemaSynchronizationService;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.*;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.net.URI;
+import java.net.http.*;
+import java.util.*;
+
+/**
+ * Runs the local API against disposable PostgreSQL databases and Redis with controlled model
+ * responses. It exercises schema sync, SQL execution, feedback, cache reuse, refinement, and
+ * failure handling.
+ */
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+            "nl2sql.execution.max-rows=2",
+            "nl2sql.provider.embedding=test-vector",
+            "nl2sql.provider.model=test-sql",
+            "nl2sql.session.max-messages=6",
+            "nl2sql.knowledge-db.url=jdbc:postgresql://localhost:5432/nltest_k_${NLTEST_SUFFIX}",
+            "nl2sql.business-db.url=jdbc:postgresql://localhost:5432/nltest_b_${NLTEST_SUFFIX}"
+        })
+@EnabledIfEnvironmentVariable(named = "NLTEST_SUFFIX", matches = "[a-z0-9]{6,16}")
+class DemoIntegrationTest {
+    @MockitoBean OpenAiClient provider;
+    @Autowired JsonMapper json;
+    @Autowired com.nl2query.query_engine.config.Settings settings;
+    @Autowired SemanticCache semantic;
+    @Autowired Catalog catalog;
+    @Autowired EmbeddingService embeddingService;
+    @Autowired SqlValidator validator;
+    @Autowired QueryExecutor executor;
+    @Autowired ConversationService conversations;
+    @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
+    @Autowired SchemaSynchronizationService sync;
+
+    @Autowired
+    @Qualifier("knowledgeJdbcTemplate")
+    JdbcTemplate db;
+
+    @Value("${local.server.port}")
+    int port;
+
+    private final HttpClient client = HttpClient.newHttpClient();
+    String session;
+    final String user = "demo-user";
+
+    JsonNode call(String path, Object body, int status) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
+        if (body != null)
+            request.header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode())
+                .as(
+                        path
+                                + " "
+                                + response.body()
+                                        .substring(0, Math.min(300, response.body().length())))
+                .isEqualTo(status);
+        return status == 200 ? json.readTree(response.body()) : null;
+    }
+
+    JsonNode ask(String question, int status) throws Exception {
+        return call(
+                "/api/v1/chat/query",
+                Map.of("userId", user, "sessionId", session, "question", question),
+                status);
+    }
+
+    JsonNode rate(JsonNode answer, int rating) throws Exception {
+        return call(
+                "/api/v1/queries/" + answer.get("queryId").asString() + "/feedback",
+                Map.of("userId", user, "rating", rating),
+                200);
+    }
+
+    @Test
+    void endToEnd() throws Exception {
+        assertThat(db.queryForObject("select current_database()", String.class))
+                .startsWith("nltest_k_");
+        assertThat(db.queryForObject("select count(*) from query_history", Integer.class)).isZero();
+        when(provider.embed(anyList()))
+                .thenAnswer(
+                        inv -> {
+                            List<String> texts = inv.getArgument(0);
+                            return texts.stream()
+                                    .map(
+                                            text -> {
+                                                float[] v = new float[1536];
+                                                v[0] = 1;
+                                                return v;
+                                            })
+                                    .toList();
+                        });
+        when(provider.generate(anyString(), anyString()))
+                .thenAnswer(
+                        inv -> {
+                            var input = json.readTree((String) inv.getArgument(1));
+                            var canonical = input.path("canonicalEmployeeQuery");
+                            if (!canonical.isMissingNode()) {
+                                var params = new ArrayList<Map<String, Object>>();
+                                for (String key : canonical.get("values").propertyNames())
+                                    params.add(
+                                            Map.of(
+                                                    "name",
+                                                    key,
+                                                    "type",
+                                                    canonical.get("types").get(key),
+                                                    "value",
+                                                    canonical.get("values").get(key)));
+                                return success(canonical.get("sql").asString(), params);
+                            }
+                            if (input.has("refinement"))
+                                return success(
+                                        "SELECT employee_id, employee_name FROM hr.employee123"
+                                                + " WHERE salary > :salary AND employment_status ="
+                                                + " :status",
+                                        List.of(
+                                                Map.of(
+                                                        "name", "salary", "type", "NUMERIC",
+                                                        "value", 100000),
+                                                Map.of(
+                                                        "name", "status", "type", "VARCHAR",
+                                                        "value", "ACTIVE")));
+                            if (input.get("question").asString().contains("marks")) {
+                                assertThat(input.get("schema").size()).isEqualTo(3);
+                                assertThat(input.get("joins").size()).isEqualTo(2);
+                                return success(
+                                        "SELECT AVG(m.marks_obtained) AS average_marks FROM"
+                                                + " academic.marks m JOIN academic.student s ON"
+                                                + " m.student_id = s.student_id JOIN"
+                                                + " academic.department d ON s.department_id ="
+                                                + " d.department_id WHERE d.department_name ="
+                                                + " :department",
+                                        List.of(
+                                                Map.of(
+                                                        "name",
+                                                        "department",
+                                                        "type",
+                                                        "VARCHAR",
+                                                        "value",
+                                                        "Computer Science")));
+                            }
+                            return "{\"status\":\"CLARIFICATION_REQUIRED\",\"sql\":null,\"parameters\":[],\"clarification\":\"Which"
+                                       + " metric?\"}";
+                        });
+
+        assertThat(call("/v3/api-docs", null, 200).get("paths").size()).isGreaterThanOrEqualTo(10);
+        call("/swagger-ui.html", null, 302);
+        var diagnostics = call("/api/v1/diagnostics", null, 200);
+        assertThat(diagnostics.path("redis").asBoolean()).isTrue();
+        assertThat(diagnostics.path("business").asString()).startsWith("nltest_b_");
+        var report = call("/api/v1/admin/schema/sync", Map.of(), 200);
+        assertThat(report.get("tables").asInt()).isEqualTo(4);
+        assertThat(report.get("columns").asInt()).isEqualTo(16);
+        assertThat(sync.sync().unchanged()).isTrue();
+        assertThat(
+                        db.queryForObject(
+                                "select count(*) from schema_relationship where is_approved",
+                                Integer.class))
+                .isEqualTo(2);
+        assertThat(db.queryForObject("select count(*) from schema_embeddings", Integer.class))
+                .isEqualTo(4);
+        session = call("/api/v1/sessions", Map.of("userId", user), 200).get("sessionId").asString();
+        var current = catalog.version();
+        var policy = catalog.access(current);
+        var all = new Query("SELECT employee_id FROM hr.employee123", Map.of(), Map.of());
+        var capped = executor.execute(validator.validate(all, policy));
+        assertThat(capped.truncated()).isTrue();
+        assertThat(capped.rows()).hasSize(2);
+        String original = "Show employees earning more than 1 lakh";
+        var first = ask(original, 200);
+        assertThat(first.get("source").asString()).isEqualTo("LLM_GENERATED");
+        assertThat(first.get("rowCount").asInt()).isEqualTo(2);
+        var feedback = rate(first, 5);
+        assertThat(feedback.toString()).contains("INDEXED", "ACTIVE");
+        assertThat(rate(first, 5)).isEqualTo(feedback);
+        assertThat(ask(original, 200).get("source").asString()).isEqualTo("SEMANTIC_CACHE");
+        var repeat = ask("List staff earning above 2 lakh", 200);
+        assertThat(repeat.get("source").asString()).isEqualTo("SEMANTIC_CACHE");
+        assertThat(repeat.get("parameters").get("salary").asInt()).isEqualTo(200000);
+        assertThat(repeat.get("rowCount").asInt()).isEqualTo(1);
+        verify(provider, times(1)).generate(anyString(), anyString());
+        assertThat(rate(repeat, 5).get("templateId")).isEqualTo(feedback.get("templateId"));
+        assertThat(db.queryForObject("select acceptance_count from sql_templates", Integer.class))
+                .isEqualTo(2);
+        var parsed = EmployeeGrammar.extract(original);
+        var vector = embeddingService.question(original);
+        var exactConfig =
+                new com.nl2query.query_engine.config.Settings(
+                        settings.knowledgeDb(),
+                        settings.businessDb(),
+                        settings.provider(),
+                        settings.execution(),
+                        settings.retrieval(),
+                        new com.nl2query.query_engine.config.Settings.Semantic(true, true, 5, 0.90),
+                        settings.session());
+        var exact = new SemanticCache(db, json, exactConfig);
+        assertThat(exact.search(original, parsed, vector, current).outcome())
+                .isEqualTo("EXACT_MATCH");
+        var stale = new Catalog.Version(current.schema(), current.policy() + 1, current.model());
+        assertThat(semantic.lookup(parsed, vector, stale).hit()).isNull();
+        assertThat(
+                        semantic.lookup(
+                                        parsed,
+                                        vector,
+                                        new Catalog.Version(
+                                                current.schema(),
+                                                current.policy(),
+                                                "another-model"))
+                                .hit())
+                .isNull();
+        assertThat(semantic.lookup(parsed, vector.replaceFirst("1.0", "-1.0"), current).hit())
+                .isNull();
+        db.update("update sql_templates set sql_template=replace(sql_template,'>','<')");
+        assertThat(semantic.lookup(parsed, vector, current).hit()).isNull();
+        db.update("update sql_templates set sql_template=replace(sql_template,'<','>')");
+        var less = ask("Show employees earning less than 1 lakh", 200);
+        assertThat(less.get("source").asString()).isEqualTo("LLM_GENERATED");
+        assertThat(less.get("rowCount").asInt()).isOne();
+        assertThat(
+                        ask("Count employees earning more than 1 lakh", 200)
+                                .get("rows")
+                                .get(0)
+                                .get(0)
+                                .asInt())
+                .isEqualTo(2);
+        assertThat(less.get("diagnostics").get("exampleCount").asInt()).isOne();
+        var academic = ask("Average marks of students in the Computer Science department", 200);
+        assertThat(academic.get("rows").get(0).get(0).asDouble()).isEqualTo(85);
+        // A failed publication rolls back and the same feedback task can be retried.
+        db.update(
+                "update query_history set executed_sql='SELECT * FROM academic.marks' where"
+                    + " query_id=?",
+                UUID.fromString(academic.get("queryId").asString()));
+        assertThat(rate(academic, 5).get("status").asString()).isEqualTo("FAILED");
+        db.update(
+                "update query_history set executed_sql=generated_sql where query_id=?",
+                UUID.fromString(academic.get("queryId").asString()));
+        assertThat(rate(academic, 5).toString()).contains("EXAMPLE_ONLY");
+        ask("Delete all employees", 422);
+        ask("Show top students", 422);
+        var path = "/api/v1/sessions/" + session + "/messages?userId=";
+        call(path + "other", null, 404);
+        var messages = call(path + user, null, 200);
+        assertThat(messages.size()).isEqualTo(6);
+        assertThat(messages.toString()).doesNotContain("Example C", "\"rows\"");
+        var rejected = ask(original, 200);
+        assertThat(rate(rejected, 2).toString()).contains("CORRECTION_REQUIRED");
+        var refined =
+                call(
+                        "/api/v1/queries/" + rejected.get("queryId").asString() + "/refine",
+                        Map.of(
+                                "userId",
+                                user,
+                                "sessionId",
+                                session,
+                                "correction",
+                                "Exclude inactive employees"),
+                        200);
+        assertThat(refined.get("source").asString()).isEqualTo("FEEDBACK_CORRECTED");
+        assertThat(refined.get("rowCount").asInt()).isOne();
+        assertThat(semantic.lookup(parsed, vector, current).hit()).isNull();
+        assertThat(redis.getExpire("session:{" + user + ":" + session + "}")).isBetween(1L, 1800L);
+        conversations.activity(user, UUID.fromString(session), "delete", null);
+        call(path + user, null, 404);
+
+        // Force a cache miss and simulate a provider outage in this disposable database.
+        db.update("update schema_embeddings set is_active=false");
+        doThrow(Problem.unavailable("test provider")).when(provider).embed(anyList());
+        assertThat(rate(refined, 5).get("templateStatus").asString()).isEqualTo("EXAMPLE_ONLY");
+        assertThatThrownBy(sync::sync).isInstanceOf(Problem.class);
+        assertThat(catalog.version()).isEqualTo(current);
+        assertThatThrownBy(() -> embeddingService.question("unseen")).isInstanceOf(Problem.class);
+    }
+
+    private String success(String sql, Object parameters) {
+        return json.writeValueAsString(
+                        Map.of("status", "SUCCESS", "sql", sql, "parameters", parameters))
+                .replaceFirst("}$", ",\"clarification\":null}");
+    }
+}

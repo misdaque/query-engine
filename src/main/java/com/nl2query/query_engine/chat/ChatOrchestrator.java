@@ -1,0 +1,281 @@
+package com.nl2query.query_engine.chat;
+
+import com.nl2query.query_engine.audit.QueryAuditService;
+import com.nl2query.query_engine.cache.*;
+import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.execution.*;
+import com.nl2query.query_engine.generation.*;
+import com.nl2query.query_engine.model.EmbeddingService;
+import com.nl2query.query_engine.retrieval.SchemaRetriever;
+import com.nl2query.query_engine.schema.Catalog;
+import com.nl2query.query_engine.security.IntentGuard;
+
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.function.Supplier;
+
+/**
+ * Coordinates a question from intent screening through embedding, template lookup, and SQL
+ * generation on a cache miss. It validates and executes either path, records the outcome, and
+ * adds message summaries for session requests.
+ */
+@Service
+public class ChatOrchestrator {
+    private final ConversationService sessions;
+    private final QueryAuditService history;
+    private final Catalog catalog;
+    private final IntentGuard guard;
+    private final EmbeddingService embeddings;
+    private final SemanticCache cache;
+    private final SchemaRetriever retrieval;
+    private final SqlGenerator generator;
+    private final SqlValidator validator;
+    private final QueryExecutor executor;
+    private final Settings settings;
+
+    public ChatOrchestrator(
+            ConversationService sessions,
+            QueryAuditService history,
+            Catalog catalog,
+            IntentGuard guard,
+            EmbeddingService embeddings,
+            SemanticCache cache,
+            SchemaRetriever retrieval,
+            SqlGenerator generator,
+            SqlValidator validator,
+            QueryExecutor executor,
+            Settings settings) {
+        this.sessions = sessions;
+        this.history = history;
+        this.catalog = catalog;
+        this.guard = guard;
+        this.embeddings = embeddings;
+        this.cache = cache;
+        this.retrieval = retrieval;
+        this.generator = generator;
+        this.validator = validator;
+        this.executor = executor;
+        this.settings = settings;
+    }
+
+    /**
+     * Returns the query result alongside the executed SQL, bindings, source, timing, and cache
+     * diagnostics.
+     */
+    public record Response(
+            UUID queryId,
+            String status,
+            String source,
+            String sql,
+            Map<String, Object> parameters,
+            List<String> columns,
+            List<List<Object>> rows,
+            int rowCount,
+            boolean truncated,
+            long schemaVersion,
+            UUID templateId,
+            Double similarityScore,
+            long latencyMs,
+            Map<String, Object> diagnostics) {}
+
+    public Response ask(String user, UUID session, String text, UUID parent) {
+        return process(user, session, text, parent, true);
+    }
+
+    public Response askAsGuest(String question) {
+        // query_history requires both identifiers. This UUID groups only this execution.
+        return process("guest", UUID.randomUUID(), question, null, false);
+    }
+
+    private Response process(
+            String user, UUID session, String text, UUID parent, boolean useSession) {
+        long start = System.nanoTime();
+        if (useSession) sessions.activity(user, session, "touch", null);
+        PromptBuilder.Correction correction = null;
+        String question = text;
+        if (parent != null) {
+            var previous = history.get(parent, user);
+            if (!previous.status().equals("SUCCESS") || previous.executed() == null)
+                throw Problem.invalid();
+            correction =
+                    new PromptBuilder.Correction(
+                            previous.originalQuestion(), previous.executed().sql(), text);
+            question = previous.originalQuestion() + "\nCorrection: " + text;
+            if (question.length() > 2000) throw Problem.invalid();
+        }
+        var version = catalog.version();
+        UUID id = history.begin(user, session, question, parent, version);
+        Response response;
+        try {
+            if (useSession) {
+                sessions.activity(
+                        user,
+                        session,
+                        "append",
+                        Map.of(
+                                "role",
+                                "user",
+                                "queryId",
+                                id,
+                                "question",
+                                text,
+                                "timestamp",
+                                Instant.now()));
+            }
+            guard.check(question);
+            response = run(id, parent, version, question, correction, start);
+        } catch (RuntimeException failure) {
+            Problem problem =
+                    failure instanceof Problem p ? p : Problem.unavailable("Query processing");
+            problem.queryId = id;
+            history.fail(id, problem, elapsed(start));
+            if (!useSession) throw problem;
+            try {
+                sessions.activity(
+                        user,
+                        session,
+                        "append",
+                        Map.of(
+                                "role",
+                                "assistant",
+                                "queryId",
+                                id,
+                                "status",
+                                problem.code,
+                                "timestamp",
+                                Instant.now()));
+            } catch (Problem ignored) {
+                /* Preserve original failure when the session has expired. */
+            }
+            throw problem;
+        }
+        if (!useSession) return response;
+        try {
+            sessions.activity(
+                    user,
+                    session,
+                    "append",
+                    Map.of(
+                            "role",
+                            "assistant",
+                            "queryId",
+                            id,
+                            "status",
+                            "SUCCESS",
+                            "timestamp",
+                            Instant.now(),
+                            "sql",
+                            response.sql(),
+                            "parameters",
+                            response.parameters().keySet().stream()
+                                    .collect(java.util.stream.Collectors.toMap(k -> k, k -> "***")),
+                            "rowCount",
+                            response.rowCount(),
+                            "source",
+                            response.source()));
+        } catch (Problem p) {
+            p.queryId = id;
+            throw p;
+        }
+        return response;
+    }
+
+    private Response run(
+            UUID id,
+            UUID parent,
+            Catalog.Version version,
+            String question,
+            PromptBuilder.Correction correction,
+            long start) {
+        var diagnostics = new LinkedHashMap<String, Object>();
+        diagnostics.put("embeddingModelVersion", version.model());
+        var access = catalog.access(version);
+        if (access.columns().isEmpty()) throw Problem.unavailable("Schema index (run schema sync)");
+        var parsed = EmployeeGrammar.extract(question);
+        String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
+        var search =
+                timed(
+                        diagnostics,
+                        "semanticSearchMs",
+                        () -> cache.search(question, parsed, vector, version));
+        var hit = search.hit();
+        diagnostics.put("semanticCandidates", search.candidates());
+        diagnostics.put("cacheOutcome", search.outcome());
+        diagnostics.put("equivalenceValidated", hit != null);
+        diagnostics.put("llmInvoked", hit == null);
+        diagnostics.put("exampleCount", 0);
+        Query query;
+        Set<String> selected;
+        String source;
+        if (hit != null) {
+            source = hit.score() == null ? "EXACT_CACHE" : "SEMANTIC_CACHE";
+            selected = Set.of("hr.employee123");
+            query = hit.query();
+        } else {
+            source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
+            var context =
+                    timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access));
+            selected = context.access().columns().keySet();
+            diagnostics.put("selectedChunks", context.chunks());
+            diagnostics.put("exampleCount", context.examples().size());
+            query =
+                    timed(
+                            diagnostics,
+                            "generationMs",
+                            () ->
+                                    generator.generate(
+                                            question,
+                                            context,
+                                            parsed.map(EmployeeGrammar.Match::query).orElse(null),
+                                            correction));
+        }
+        diagnostics.put("selectedTables", selected);
+        if (!version.equals(catalog.version()) || hit != null && !cache.active(hit, version))
+            throw new Problem(409, "STALE", "Schema or template changed. Retry the question.");
+        var validated = validator.validate(query, catalog.access(version).restrict(selected));
+        var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
+        UUID template = hit == null ? null : hit.templateId();
+        Double score = hit == null ? null : hit.score();
+        history.success(
+                id,
+                parent,
+                source,
+                template,
+                score,
+                hit == null ? settings.provider().model() : null,
+                query,
+                parsed.map(EmployeeGrammar.Match::signature).orElse(Map.of()),
+                result.rows().size(),
+                (long) diagnostics.get("executionMs"),
+                elapsed(start));
+        return new Response(
+                id,
+                "SUCCESS",
+                source,
+                query.sql(),
+                query.values(),
+                result.columns(),
+                result.rows(),
+                result.rows().size(),
+                result.truncated(),
+                version.schema(),
+                template,
+                score,
+                elapsed(start),
+                diagnostics);
+    }
+
+    private static long elapsed(long start) {
+        return (System.nanoTime() - start) / 1_000_000;
+    }
+
+    private static <T> T timed(Map<String, Object> timings, String key, Supplier<T> work) {
+        long start = System.nanoTime();
+        T result = work.get();
+        timings.put(key, elapsed(start));
+        return result;
+    }
+}

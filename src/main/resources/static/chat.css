@@ -1,0 +1,146 @@
+:root {
+  --bg:#fff; --side:#f7f7f6; --ink:#202021; --dim:#6e6e73; --quiet:#77777c;
+  --line:#e6e5e3; --hover:#efeeec; --rim:#dcdad6; --accent:#f55a40; --hint:#fff2eb;
+  --depth:0 5px 18px #29201709,0 1px 4px #29201706; color-scheme:light;
+}
+:root.dark {
+  --bg:#19191b; --side:#131315; --ink:#f2f2f3; --dim:#b7b7be; --quiet:#aaaab0;
+  --line:#343438; --hover:#2e2e33; --rim:#444449; --accent:#ff7356; --hint:#432c25;
+  --depth:0 5px 18px #0002; color-scheme:dark;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0; display:flex; height:100vh; height:100dvh; color:var(--ink); background:var(--bg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif; -webkit-font-smoothing:antialiased}
+button,a,input,textarea {font:inherit; color:inherit}
+button,a {cursor:pointer; display:inline-flex; align-items:center; gap:10px; border:0; text-decoration:none; padding:0; border-radius:9px; background:none; transition:background .16s,color .16s,border-color .16s}
+button:hover:not(:disabled),a:hover {background:var(--hover)}
+:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+button:disabled {cursor:default}
+input,textarea {min-width:0; border:none; background:none; padding:0}
+input::placeholder,textarea::placeholder {color:var(--quiet); opacity:1}
+svg {width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; flex:none}
+.icon {width:32px; height:32px; justify-content:center; color:var(--dim); flex:none}
+#sidebar {display:flex; flex-direction:column; width:clamp(238px,19.5vw,282px); flex:none; padding:0 16px; background:var(--side); border-right:1px solid var(--line)}
+.brand {display:flex; align-items:center; font-size:18px; font-weight:650; letter-spacing:-.65px; gap:9px; padding:0 0 0 6px; height:74px; flex:none}
+#hide,.docs svg:last-child,#profile svg,kbd {margin-left:auto}
+#new,.primary {background:var(--ink); color:var(--bg); padding:11px 14px; font-weight:550; line-height:20px}
+#new {margin:11px 0 7px}
+#new:hover,.primary:hover {background:color-mix(in srgb,var(--ink) 88%,var(--bg))}
+kbd {font:12px system-ui; opacity:.75}
+.search,.docs,#profile {display:flex; align-items:center; gap:12px; padding:11px 13px; border-radius:9px; color:var(--dim)}
+.search:focus-within {background:var(--bg); box-shadow:0 0 0 1px var(--rim)}
+.search input {width:100%; outline:none}
+.search input::placeholder {color:var(--dim)}
+#sidebar h2 {font-size:12px; font-weight:550; color:var(--quiet); margin:29px 12px 9px}
+#recent {flex:1; overflow:auto; margin:0 -3px 10px; padding:0 3px}
+#recent p {margin:6px 12px; color:var(--quiet); font-size:13px}
+#recent button {padding:9px 12px; width:100%; margin-bottom:2px; font-size:13px}
+#recent svg {width:16px; color:var(--dim)}
+#recent .active {background:var(--hover)}
+#recent span,#context span,#dbname,#username {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.docs {margin-bottom:13px; color:var(--ink)}
+.docs svg:last-child {color:var(--dim); width:16px}
+#profile {border-top:1px solid var(--line); border-radius:0; padding:18px 9px; font-weight:550; color:var(--ink)}
+#avatar {background:#ffe2d7; color:#93361e; width:32px; height:32px; display:grid; place-items:center; font-size:12px; border-radius:50%; flex:none}
+#profile svg {color:var(--dim); transform:rotate(180deg)}
+main {flex:1; min-width:0; display:flex; flex-direction:column; position:relative}
+header {display:flex; align-items:center; padding:0 25px; gap:12px; min-height:68px}
+#database {gap:9px; padding:8px; min-width:0; font-weight:500}
+#database svg:last-child {width:15px; color:var(--dim)}
+#light {border-radius:100%; background:#d59c32; width:7px; height:7px; flex:none}
+#light.ready {background:#2baa71; box-shadow:0 0 0 3px #28b27012}
+.readonly {margin-left:auto; color:var(--dim); display:flex; align-items:center; gap:5px; font-size:12px; white-space:nowrap}
+.readonly svg {width:14px}
+#show,#scrim,.closed #sidebar {display:none}
+.closed #show {display:flex}
+#workspace {flex:1; display:flex; flex-direction:column; overflow:auto; padding:0 32px}
+#intro,#controls,.turn {width:min(100%,750px); margin-inline:auto}
+#intro {text-align:center; margin-top:auto; padding-top:12px}
+canvas {width:min(100%,576px); height:auto; display:block; margin:0 auto 14px}
+h1 {font-weight:550; font-size:clamp(32px,3vw,44px); letter-spacing:-.048em; line-height:1.16; margin:0 0 34px; text-wrap:balance}
+#controls {margin-bottom:auto; padding-bottom:clamp(22px,8vh,92px)}
+#composer {background:var(--bg); border:1px solid var(--rim); box-shadow:var(--depth); border-radius:21px; padding:18px 16px 14px 21px; transition:border-color .18s}
+#composer:focus-within {border-color:color-mix(in srgb,var(--ink) 30%,var(--line))}
+textarea {display:block; width:100%; font-size:16px; line-height:24px; resize:none; outline:none!important; min-height:56px; max-height:150px}
+.tools,#model,#context {display:flex; align-items:center}
+.tools {justify-content:space-between; margin-top:12px}
+#model {gap:7px; color:var(--dim); font-size:13px; font-weight:500}
+#model svg {color:var(--accent); width:17px}
+#send {width:38px; height:38px; background:var(--accent); color:white; border-radius:50%; justify-content:center}
+#send:hover:not(:disabled) {background:#dc4327}
+#send:disabled {opacity:.76}
+#send svg {width:21px; height:21px; stroke-width:2.2}
+#suggestions {margin-top:22px; display:grid; grid-template-columns:repeat(3,1fr); gap:13px}
+#suggestions button {display:grid; grid-template-columns:1fr auto; text-align:left; padding:16px 18px 17px; border:1px solid var(--line); border-radius:15px; gap:14px; align-content:start}
+#suggestions button:hover {background:var(--side); border-color:var(--rim)}
+#suggestions span {grid-column:1/-1; max-width:22ch; font-size:14px; line-height:1.45; letter-spacing:-.15px}
+#suggestions svg:first-child {color:var(--accent); width:21px; height:21px}
+#suggestions button:nth-child(2) svg:first-child {color:#7760c5; width:23px}
+#suggestions button:last-child svg:first-child {color:#248c86}
+#suggestions svg:nth-child(2) {color:var(--quiet); width:16px}
+footer {font-size:12px; text-align:center; color:var(--quiet); padding:13px 12px 20px}
+#thread {display:none}
+.started #intro,.started #suggestions {display:none}
+.started #thread {display:block; flex:1; overflow:auto; margin:0 -32px; padding:16px 32px 20px}
+.started #controls {padding:8px 0 0; margin-bottom:0}
+.started textarea {min-height:28px}
+#context {gap:8px; margin:-6px 0 10px; font-size:13px; color:var(--dim)}
+#context>svg {color:var(--accent)}
+#context button {margin-left:auto; height:26px}
+.turn {margin-bottom:32px}
+.turn:last-child {margin-bottom:4px}
+.question {margin:0 0 22px auto; width:fit-content; max-width:88%; padding:11px 17px; border-radius:19px 19px 5px 19px; background:var(--side); white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px}
+.answer {display:flex; align-items:center; gap:9px; font-size:15px; font-weight:600; margin-bottom:12px; flex-wrap:wrap}
+.answer img {width:23px}
+.answer small,.hint {color:var(--dim); font-weight:400; font-size:12px}
+.waiting img {animation:pulse 1s infinite alternate}
+@keyframes pulse {to {opacity:.3}}
+@media(prefers-reduced-motion:reduce){.waiting img {animation:none}}
+.scroll {max-height:40vh; overflow:auto; border-radius:12px; border:1px solid var(--line)}
+table {width:100%; border-collapse:collapse; white-space:nowrap; text-align:left; font-size:14px; font-variant-numeric:tabular-nums}
+td,th {padding:10px 15px}
+th {background:var(--side); font-weight:550; position:sticky; top:0}
+td {border-top:1px solid var(--line)}
+details {margin:12px 0; color:var(--dim); font-size:13px}
+summary {cursor:pointer; width:fit-content}
+pre {padding:14px; border-radius:10px; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--side); color:var(--ink); font:13px/1.65 ui-monospace,monospace}
+.actions {display:flex; align-items:center; gap:9px; flex-wrap:wrap}
+.actions button,details button {font-size:13px; padding:5px 10px; color:var(--dim); border:1px solid var(--line); gap:6px}
+.actions svg,details svg {width:15px}
+.notice {padding:12px 16px; background:var(--hint); border-radius:12px; margin:10px 0; overflow-wrap:anywhere}
+dialog {width:min(392px,92vw); background:var(--bg); border-radius:18px; border:1px solid var(--line); padding:24px; color:var(--ink); box-shadow:var(--depth)}
+dialog::backdrop {background:#1414214d}
+.modal-title {display:flex; align-items:center; justify-content:space-between; margin-bottom:20px}
+.modal-title h2 {margin:0; font-size:19px; letter-spacing:-.5px}
+dl {display:grid; grid-template-columns:auto 1fr; gap:12px; font-size:13px; margin-bottom:25px}
+dt,dialog p {color:var(--dim)}
+dd {margin:0; text-align:right; overflow-wrap:anywhere}
+dialog p {font-size:13px}
+#userid {display:block; width:100%; border:1px solid var(--rim); padding:10px; border-radius:8px; margin:6px 0 16px}
+.check {display:flex; align-items:center; gap:6px}
+input[type=checkbox] {accent-color:var(--accent)}
+.primary {justify-content:center; width:100%; margin-top:8px}
+@media(max-width:850px) {
+  #sidebar {display:none; position:fixed; inset:0 auto 0 0; z-index:3; width:min(295px,85vw)}
+  .open #sidebar,#show {display:flex}
+  .open #scrim {display:block; position:fixed; inset:0; width:100%; background:#16162244; z-index:2; border-radius:0}
+  header {padding-inline:14px; gap:6px}
+}
+@media(max-width:600px) {
+  header {min-height:56px}
+  #workspace {padding:0 17px}
+  .started #thread {margin:0 -17px; padding-inline:17px}
+  #intro {padding-top:15px}
+  .readonly {display:none}
+  #theme {margin-left:auto}
+  canvas {margin-bottom:11px}
+  h1 {font-size:31px; margin-bottom:25px}
+  #composer {padding:14px}
+  #suggestions {grid-template-columns:1fr; gap:8px; margin-top:16px}
+  #suggestions button {display:flex; align-items:center; padding:12px; gap:10px; border-radius:12px}
+  #suggestions span {max-width:none; font-size:13px}
+  #suggestions svg:nth-child(2) {order:2; margin-left:auto}
+  #controls {padding-bottom:22px}
+  footer {font-size:11px; padding-bottom:14px}
+  .answer small {font-size:11px}
+}

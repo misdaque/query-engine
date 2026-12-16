@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Query Engine</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="chat.css">
+  <script src="chat.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="diagonal" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M2 12h2m16 0h2M12 2v2m0 16v2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/></symbol>
+    <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2M16 4a4 4 0 0 1 0 8m2 3a4 4 0 0 1 4 4v2"/></symbol>
+    <symbol id="cap" viewBox="0 0 24 24"><path d="m1 9 11-5 11 5-11 5zM5 11v6q7 5 14 0v-6m3-1v6"/></symbol>
+    <symbol id="building" viewBox="0 0 24 24"><path d="M2 21h20M4 21V4q0-2 2-2h8q2 0 2 2v17m0-12h3q2 0 2 2v10M8 6h.5M12 6h.5M8 10h.5M12 10h.5M8 14h.5M12 14h.5M9 21v-3h2v3"/></symbol>
+    <symbol id="spark" viewBox="0 0 24 24"><path d="M10 3q1 9 9 10-8 1-9 9-1-8-9-9 8-1 9-10ZM19 2v6m-3-3h6"/></symbol>
+    <symbol id="bubble" viewBox="0 0 24 24"><path d="M4 17a9 9 0 1 1 4 3l-5 1Z"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="reply" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M4 11h9q8 0 8 8"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9q0 1 2 1"/></symbol>
+  </svg>
+  <button id="scrim" aria-label="Hide sidebar"></button>
+  <aside id="sidebar" aria-label="Chat navigation">
+    <div class="brand"><img src="mark.svg" alt="" width="30" height="30">Query Engine
+      <button id="hide" class="icon" aria-label="Collapse sidebar"><svg><use href="#panel"/></svg></button>
+    </div>
+    <button id="new"><svg><use href="#plus"/></svg>New chat<kbd>⌘ K</kbd></button>
+    <label class="search"><svg><use href="#search"/></svg><input id="filter" type="search" placeholder="Search chats" aria-label="Search chats"></label>
+    <h2>Recent chats</h2>
+    <nav id="recent" aria-label="Recent chats"></nav>
+    <a class="docs" href="/swagger-ui/index.html" target="_blank" rel="noopener"><svg><use href="#book"/></svg>API docs<svg><use href="#diagonal"/></svg></a>
+    <button id="profile"><span id="avatar">DU</span><span id="username">Demo user</span><svg><use href="#chevron"/></svg></button>
+  </aside>
+
+  <main>
+    <header>
+      <button class="icon" id="show" aria-label="Open sidebar"><svg><use href="#panel"/></svg></button>
+      <button id="database" aria-label="Database details"><svg><use href="#db"/></svg><span id="dbname">Connecting…</span><i id="light"></i><svg><use href="#chevron"/></svg></button>
+      <span class="readonly"><svg><use href="#lock"/></svg>Read-only</span>
+      <button class="icon" id="theme" aria-label="Toggle dark mode"><svg><use href="#moon"/></svg></button>
+    </header>
+    <div id="workspace">
+      <section id="intro">
+        <canvas width="1400" height="300" aria-hidden="true"></canvas>
+        <h1>What would you like to know?</h1>
+      </section>
+      <section id="thread" role="log" aria-label="Conversation" aria-live="polite"></section>
+      <div id="controls">
+        <form id="composer">
+          <div id="context" hidden><svg><use href="#reply"/></svg><span></span><button class="icon" type="button" aria-label="Ask independently" title="Ask independently"><svg><use href="#close"/></svg></button></div>
+          <textarea id="question" rows="2" maxlength="2000" aria-label="Question" placeholder="Ask a question about your data…" required></textarea>
+          <div class="tools">
+            <span id="model"><svg><use href="#spark"/></svg><span>Local model</span></span>
+            <button id="send" aria-label="Send question" title="Send question (Enter)" disabled><svg><use href="#up"/></svg></button>
+          </div>
+        </form>
+        <section id="suggestions" aria-label="Suggested questions">
+          <button><svg><use href="#users"/></svg><svg><use href="#diagonal"/></svg><span>Show employees earning more than 1 lakh</span></button>
+          <button><svg><use href="#cap"/></svg><svg><use href="#diagonal"/></svg><span>List all students by name</span></button>
+          <button><svg><use href="#building"/></svg><svg><use href="#diagonal"/></svg><span>List all academic departments</span></button>
+        </section>
+      </div>
+    </div>
+    <footer>AI can make mistakes. Check the generated SQL and results.</footer>
+  </main>
+  <dialog id="details">
+    <form method="dialog" class="modal-title"><h2>Database details</h2><button class="icon" aria-label="Close"><svg><use href="#close"/></svg></button></form>
+    <dl></dl>
+    <button id="refresh" class="primary">Refresh status</button>
+  </dialog>
+  <dialog id="settings">
+    <form method="dialog" class="modal-title"><h2>Chat settings</h2><button class="icon" aria-label="Close"><svg><use href="#close"/></svg></button></form>
+    <form id="choose">
+      <label for="userid">Local user ID</label>
+      <input id="userid" required maxlength="64" pattern="[a-zA-Z0-9_\-]{1,64}" title="Use letters, numbers, hyphens or underscores.">
+      <label class="check"><input type="checkbox" id="guest"> Guest mode</label>
+      <p>Guest questions run independently, without Redis or follow-ups. Changing settings starts a new chat.</p>
+      <button class="primary">Save settings</button>
+    </form>
+  </dialog>
+</body>
+</html>

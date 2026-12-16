@@ -1,0 +1,63 @@
+package com.nl2query.query_engine.generation;
+
+import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.execution.Query;
+import com.nl2query.query_engine.retrieval.SchemaRetriever.Context;
+import com.nl2query.query_engine.schema.DemoSchema;
+
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.stereotype.Component;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+/**
+ * Loads the fixed PostgreSQL instructions and builds a separate JSON message with the question,
+ * approved schema, joins, metrics, and examples. It includes explicit correction details when
+ * supplied and enforces the context size limit.
+ */
+@Component
+public class PromptBuilder {
+    private final String instructions;
+
+    public String instructions() {
+        return instructions;
+    }
+
+    private final JsonMapper json;
+    private final int budget;
+
+    public PromptBuilder(JsonMapper json, Settings config) throws IOException {
+        this.json = json;
+        budget = config.retrieval().maxContextChars();
+        instructions =
+                new ClassPathResource("prompts/postgresql/query-generation-system.txt")
+                        .getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Supplies the original question, previously executed SQL, and requested change for a
+     * refinement prompt.
+     */
+    public record Correction(String originalQuestion, String previousSql, String correction) {}
+
+    public String input(String question, Context context, Query expected, Correction correction) {
+        var access = context.access();
+        var data = new LinkedHashMap<String, Object>();
+        data.put("schema", access.columns());
+        data.put("joins", access.joins().stream().map(DemoSchema.Link::expression).toList());
+        if (access.percentage()) data.put("studentPercentage", DemoSchema.PERCENTAGE);
+        if (expected != null) data.put("canonicalEmployeeQuery", expected);
+        if (correction != null) data.put("refinement", correction);
+        data.put("examples", context.examples());
+        data.put("question", question);
+        var input = json.writeValueAsString(data);
+        if (input.length() > budget)
+            throw new Problem(422, "CLARIFICATION_REQUIRED", "Please narrow your question.");
+        return input;
+    }
+}

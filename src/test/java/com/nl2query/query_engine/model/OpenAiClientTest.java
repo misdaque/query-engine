@@ -1,0 +1,123 @@
+package com.nl2query.query_engine.model;
+
+import static org.assertj.core.api.Assertions.*;
+
+import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.config.Settings;
+import com.sun.net.httpserver.HttpServer;
+
+import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.*;
+
+/**
+ * Uses a local HTTP server to check model request formatting, embedding order, and provider error
+ * handling without calling an external model.
+ */
+class OpenAiClientTest {
+    @Test
+    void sendsSeparateMessagesAndRestoresEmbeddingOrder() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var json = new JsonMapper();
+        var requests = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        server.createContext(
+                "/",
+                exchange -> {
+                    var input = exchange.getRequestBody().readAllBytes();
+                    requests.add(new String(input, StandardCharsets.UTF_8));
+                    String path = exchange.getRequestURI().getPath();
+                    var response =
+                            switch (path) {
+                                case "/error/quota/embeddings" ->
+                                        Map.of("error", Map.of("code", "insufficient_quota", "message", "private"));
+                                case "/error/rate/embeddings" ->
+                                        Map.of("error", Map.of("code", "rate_limit_exceeded"));
+                                case "/error/project/embeddings" ->
+                                        Map.of("error", Map.of("code", "project_spend_limit_exceeded"));
+                                case "/embeddings" ->
+                                        Map.of(
+                                                "data",
+                                                List.of(
+                                                        Map.of(
+                                                                "index",
+                                                                1,
+                                                                "embedding",
+                                                                List.of(1, 0)),
+                                                        Map.of(
+                                                                "index",
+                                                                0,
+                                                                "embedding",
+                                                                List.of(0, 1))));
+                                case "/chat/completions" ->
+                                        Map.of(
+                                                "choices",
+                                                List.of(
+                                                        Map.of(
+                                                                "finish_reason",
+                                                                "stop",
+                                                                "message",
+                                                                Map.of("content", "{}"))));
+                                default -> Map.of("error", "private upstream data");
+                            };
+                    byte[] bytes = json.writeValueAsBytes(response);
+                    if (path.startsWith("/error/rate")) exchange.getResponseHeaders().set("Retry-After", "12");
+                    exchange.sendResponseHeaders(
+                            path.startsWith("/error") ? 429 : 200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                    exchange.close();
+                });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort();
+            var client = new OpenAiClient(settings(url), json);
+            var batch = client.embed(List.of("first", "second"));
+            assertThat(batch.getFirst()).containsExactly(0f, 1f);
+            assertThat(client.generate("rules", "question")).isEqualTo("{}");
+            assertThat(json.readTree(requests.remove()).path("dimensions").asInt()).isEqualTo(2);
+            var messages = json.readTree(requests.remove()).path("messages");
+            assertThat(messages.path(0).path("content").asString()).isEqualTo("rules");
+            assertThat(messages.path(1).path("content").asString()).isEqualTo("question");
+            assertThatThrownBy(
+                            () ->
+                                    new OpenAiClient(settings(url + "/error"), json)
+                                            .generate("rules", "question"))
+                    .isInstanceOf(Problem.class)
+                    .hasMessageContaining("429")
+                    .hasMessageNotContaining("private");
+            for (var entry : Map.of("quota", "Insufficient API quota", "rate", "Retry after 12 seconds",
+                    "project", "Project spend limit reached").entrySet()) {
+                var limited = new OpenAiClient(settings(url + "/error/" + entry.getKey()), json);
+                assertThatThrownBy(() -> limited.embed(List.of("test")))
+                        .isInstanceOf(Problem.class)
+                        .hasMessageContaining("Embedding")
+                        .hasMessageContaining(entry.getValue())
+                        .hasMessageNotContaining("private");
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private Settings settings(String base) {
+        return new Settings(
+                null,
+                null,
+                new Settings.Provider(
+                        base,
+                        "test-only",
+                        "mock-embeddings",
+                        "1",
+                        2,
+                        "mock-chat",
+                        Duration.ofSeconds(3)),
+                null,
+                null,
+                null,
+                null);
+    }
+}
