@@ -1,8 +1,8 @@
 package com.nl2query.query_engine.cache;
 
-import static com.nl2query.query_engine.schema.DemoSchema.EMPLOYEE;
+import static com.nl2query.query_engine.schema.SchemaAllowlist.EMPLOYEE;
 
-import com.nl2query.query_engine.execution.Query;
+import com.nl2query.query_engine.execution.ParameterizedQuery;
 
 import java.math.BigDecimal;
 import java.util.*;
@@ -13,8 +13,8 @@ import java.util.regex.Pattern;
  * and comparison operator. It builds canonical SQL and fresh typed parameters so the cache can
  * distinguish a change in salary from a change in meaning.
  */
-public final class EmployeeGrammar {
-    private EmployeeGrammar() {}
+public final class EmployeeQueryParser {
+    private EmployeeQueryParser() {}
 
     private static final Pattern SENTENCE =
             Pattern.compile(
@@ -31,7 +31,7 @@ public final class EmployeeGrammar {
      * Pairs the structural signature used for comparison with a canonical query containing the
      * incoming values.
      */
-    public record Match(Map<String, Object> signature, Query query) {}
+    public record Match(Map<String, Object> signature, ParameterizedQuery query) {}
 
     public static Optional<Match> extract(String question) {
         var m = SENTENCE.matcher(question.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", " "));
@@ -100,6 +100,6 @@ public final class EmployeeGrammar {
                                 city != null,
                                 "salaryOperator",
                                 op),
-                        new Query(sql, values, types)));
+                        new ParameterizedQuery(sql, values, types)));
     }
 }

@@ -2,13 +2,13 @@ package com.nl2query.query_engine.chat;
 
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.cache.*;
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.*;
 import com.nl2query.query_engine.model.EmbeddingService;
-import com.nl2query.query_engine.retrieval.SchemaRetriever;
-import com.nl2query.query_engine.schema.Catalog;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.security.IntentGuard;
 
 import org.springframework.stereotype.Service;
@@ -24,30 +24,30 @@ import java.util.function.Supplier;
  */
 @Service
 public class ChatOrchestrator {
-    private final ConversationService sessions;
+    private final RedisSessionStore sessions;
     private final QueryAuditService history;
-    private final Catalog catalog;
+    private final SchemaCatalogRepository catalog;
     private final IntentGuard guard;
     private final EmbeddingService embeddings;
-    private final SemanticCache cache;
-    private final SchemaRetriever retrieval;
+    private final SqlTemplateCache cache;
+    private final QueryContextRetriever retrieval;
     private final SqlGenerator generator;
     private final SqlValidator validator;
     private final QueryExecutor executor;
-    private final Settings settings;
+    private final QueryEngineProperties settings;
 
     public ChatOrchestrator(
-            ConversationService sessions,
+            RedisSessionStore sessions,
             QueryAuditService history,
-            Catalog catalog,
+            SchemaCatalogRepository catalog,
             IntentGuard guard,
             EmbeddingService embeddings,
-            SemanticCache cache,
-            SchemaRetriever retrieval,
+            SqlTemplateCache cache,
+            QueryContextRetriever retrieval,
             SqlGenerator generator,
             SqlValidator validator,
             QueryExecutor executor,
-            Settings settings) {
+            QueryEngineProperties settings) {
         this.sessions = sessions;
         this.history = history;
         this.catalog = catalog;
@@ -94,17 +94,17 @@ public class ChatOrchestrator {
             String user, UUID session, String text, UUID parent, boolean useSession) {
         long start = System.nanoTime();
         if (useSession) sessions.activity(user, session, "touch", null);
-        PromptBuilder.Correction correction = null;
+        SqlPromptBuilder.Correction correction = null;
         String question = text;
         if (parent != null) {
             var previous = history.get(parent, user);
             if (!previous.status().equals("SUCCESS") || previous.executed() == null)
-                throw Problem.invalid();
+                throw ApiException.invalid();
             correction =
-                    new PromptBuilder.Correction(
+                    new SqlPromptBuilder.Correction(
                             previous.originalQuestion(), previous.executed().sql(), text);
             question = previous.originalQuestion() + "\nCorrection: " + text;
-            if (question.length() > 2000) throw Problem.invalid();
+            if (question.length() > 2000) throw ApiException.invalid();
         }
         var version = catalog.version();
         UUID id = history.begin(user, session, question, parent, version);
@@ -128,8 +128,8 @@ public class ChatOrchestrator {
             guard.check(question);
             response = run(id, parent, version, question, correction, start);
         } catch (RuntimeException failure) {
-            Problem problem =
-                    failure instanceof Problem p ? p : Problem.unavailable("Query processing");
+            ApiException problem =
+                    failure instanceof ApiException p ? p : ApiException.unavailable("Query processing");
             problem.queryId = id;
             history.fail(id, problem, elapsed(start));
             if (!useSession) throw problem;
@@ -147,7 +147,7 @@ public class ChatOrchestrator {
                                 problem.code,
                                 "timestamp",
                                 Instant.now()));
-            } catch (Problem ignored) {
+            } catch (ApiException ignored) {
                 /* Preserve original failure when the session has expired. */
             }
             throw problem;
@@ -176,7 +176,7 @@ public class ChatOrchestrator {
                             response.rowCount(),
                             "source",
                             response.source()));
-        } catch (Problem p) {
+        } catch (ApiException p) {
             p.queryId = id;
             throw p;
         }
@@ -186,15 +186,15 @@ public class ChatOrchestrator {
     private Response run(
             UUID id,
             UUID parent,
-            Catalog.Version version,
+            SchemaCatalogRepository.Version version,
             String question,
-            PromptBuilder.Correction correction,
+            SqlPromptBuilder.Correction correction,
             long start) {
         var diagnostics = new LinkedHashMap<String, Object>();
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
-        if (access.columns().isEmpty()) throw Problem.unavailable("Schema index (run schema sync)");
-        var parsed = EmployeeGrammar.extract(question);
+        if (access.columns().isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
+        var parsed = EmployeeQueryParser.extract(question);
         String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
         var search =
                 timed(
@@ -207,7 +207,7 @@ public class ChatOrchestrator {
         diagnostics.put("equivalenceValidated", hit != null);
         diagnostics.put("llmInvoked", hit == null);
         diagnostics.put("exampleCount", 0);
-        Query query;
+        ParameterizedQuery query;
         Set<String> selected;
         String source;
         if (hit != null) {
@@ -229,12 +229,12 @@ public class ChatOrchestrator {
                                     generator.generate(
                                             question,
                                             context,
-                                            parsed.map(EmployeeGrammar.Match::query).orElse(null),
+                                            parsed.map(EmployeeQueryParser.Match::query).orElse(null),
                                             correction));
         }
         diagnostics.put("selectedTables", selected);
         if (!version.equals(catalog.version()) || hit != null && !cache.active(hit, version))
-            throw new Problem(409, "STALE", "Schema or template changed. Retry the question.");
+            throw new ApiException(409, "STALE", "Schema or template changed. Retry the question.");
         var validated = validator.validate(query, catalog.access(version).restrict(selected));
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
         UUID template = hit == null ? null : hit.templateId();
@@ -247,7 +247,7 @@ public class ChatOrchestrator {
                 score,
                 hit == null ? settings.provider().model() : null,
                 query,
-                parsed.map(EmployeeGrammar.Match::signature).orElse(Map.of()),
+                parsed.map(EmployeeQueryParser.Match::signature).orElse(Map.of()),
                 result.rows().size(),
                 (long) diagnostics.get("executionMs"),
                 elapsed(start));

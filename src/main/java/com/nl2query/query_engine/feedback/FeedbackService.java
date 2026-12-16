@@ -2,11 +2,11 @@ package com.nl2query.query_engine.feedback;
 
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.audit.QueryAuditService.Execution;
-import com.nl2query.query_engine.cache.EmployeeGrammar;
-import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.cache.EmployeeQueryParser;
+import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.SqlValidator;
 import com.nl2query.query_engine.model.EmbeddingService;
-import com.nl2query.query_engine.schema.Catalog;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -28,7 +28,7 @@ public class FeedbackService {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final QueryAuditService history;
-    private final Catalog catalog;
+    private final SchemaCatalogRepository catalog;
     private final SqlValidator validator;
     private final EmbeddingService embeddings;
     private final JsonMapper json;
@@ -37,7 +37,7 @@ public class FeedbackService {
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
             @Qualifier("knowledgeTransactionManager") PlatformTransactionManager manager,
             QueryAuditService history,
-            Catalog catalog,
+            SchemaCatalogRepository catalog,
             SqlValidator validator,
             EmbeddingService embeddings,
             JsonMapper json) {
@@ -84,15 +84,15 @@ public class FeedbackService {
                         user)
                 .stream()
                 .findFirst()
-                .orElseThrow(Problem::missing);
+                .orElseThrow(ApiException::missing);
     }
 
     public State submit(UUID queryId, String user, int rating, String comment) {
         var record = history.get(queryId, user);
         if (!record.status().equals("SUCCESS") || record.executed() == null)
-            throw Problem.invalid();
+            throw ApiException.invalid();
         if (!record.version().equals(catalog.version()))
-            throw new Problem(409, "STALE", "Execution belongs to a previous version.");
+            throw new ApiException(409, "STALE", "Execution belongs to a previous version.");
         var state = tx.execute(status -> register(record, user, rating, comment));
         if (rating == 5 && !state.status().equals("INDEXED")) index(record, state.feedbackId());
         return get(queryId, user);
@@ -115,7 +115,7 @@ public class FeedbackService {
                         rating == 5 ? "PENDING" : "CORRECTION_REQUIRED");
         var state = get(id, user);
         if (state.rating() != rating)
-            throw new Problem(
+            throw new ApiException(
                     409, "ALREADY_RATED", "Submit a refinement and rate the new execution.");
         if (inserted == 1) {
             if (rating == 5)
@@ -151,7 +151,7 @@ public class FeedbackService {
             tx.executeWithoutResult(
                     status -> {
                         if (!owns(feedback, owner)) return;
-                        if (!catalog.version().equals(record.version())) throw Problem.rejected();
+                        if (!catalog.version().equals(record.version())) throw ApiException.rejected();
                         validator.validate(record.executed(), catalog.access(record.version()));
                         publish(record, vector);
                         db.update(
@@ -201,10 +201,10 @@ public class FeedbackService {
         var q = record.executed();
         var v = record.version();
         var match =
-                EmployeeGrammar.extract(record.originalQuestion()).filter(m -> m.query().equals(q));
+                EmployeeQueryParser.extract(record.originalQuestion()).filter(m -> m.query().equals(q));
         String signature =
                 json.writeValueAsString(
-                        match.map(EmployeeGrammar.Match::signature).orElse(Map.of()));
+                        match.map(EmployeeQueryParser.Match::signature).orElse(Map.of()));
         String types = json.writeValueAsString(q.types());
         String state = match.isPresent() ? "ACTIVE" : "EXAMPLE_ONLY";
         UUID template =

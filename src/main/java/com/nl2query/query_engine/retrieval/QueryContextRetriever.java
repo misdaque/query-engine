@@ -1,13 +1,13 @@
 package com.nl2query.query_engine.retrieval;
 
-import static com.nl2query.query_engine.schema.DemoSchema.*;
+import static com.nl2query.query_engine.schema.SchemaAllowlist.*;
 
 import com.nl2query.query_engine.audit.QueryAuditService;
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.SqlValidator;
-import com.nl2query.query_engine.schema.Catalog.Access;
-import com.nl2query.query_engine.schema.DemoSchema.Link;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
+import com.nl2query.query_engine.schema.SchemaAllowlist.Link;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,15 +21,15 @@ import java.util.*;
  * the selected schema before adding them to the prompt context.
  */
 @Service
-public class SchemaRetriever {
+public class QueryContextRetriever {
     private final JdbcTemplate db;
-    private final Settings.Retrieval config;
+    private final QueryEngineProperties.Retrieval config;
     private final SqlValidator validator;
     private final QueryAuditService history;
 
-    public SchemaRetriever(
+    public QueryContextRetriever(
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
-            Settings settings,
+            QueryEngineProperties settings,
             SqlValidator validator,
             QueryAuditService history) {
         this.validator = validator;
@@ -79,12 +79,12 @@ public class SchemaRetriever {
                         .stream()
                         .filter(c -> access.columns().containsKey(c.table()))
                         .toList();
-        if (chunks.isEmpty()) throw Problem.unavailable("Schema index (run schema sync)");
+        if (chunks.isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
         Set<String> selected = new HashSet<>();
         for (var c : chunks) if (c.exact()) selected.add(c.table());
         if (selected.isEmpty()) selected.add(chunks.getFirst().table());
         if (selected.size() > 1 && selected.contains(EMPLOYEE))
-            throw new Problem(
+            throw new ApiException(
                     422, "CLARIFICATION_REQUIRED", "Which business domain should be queried?");
         // Two hops cover the department -> student -> marks path.
         for (int hop = 0; hop < 2; hop++) {
@@ -120,7 +120,7 @@ public class SchemaRetriever {
                         || !source.executed().sql().equals(row.get("sql_template"))) continue;
                 validator.validate(source.executed(), scoped);
                 examples.add(source.executed().sql());
-            } catch (Problem ignored) {
+            } catch (ApiException ignored) {
                 // A revoked column or an unrelated example cannot enter this prompt.
             }
         }

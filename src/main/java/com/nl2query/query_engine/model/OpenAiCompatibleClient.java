@@ -1,7 +1,7 @@
 package com.nl2query.query_engine.model;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 
 import org.springframework.stereotype.Component;
 
@@ -18,12 +18,12 @@ import java.util.*;
  * application errors.
  */
 @Component
-public class OpenAiClient implements EmbeddingProvider, SqlGenerationProvider {
-    private final Settings.Provider provider;
+public class OpenAiCompatibleClient implements EmbeddingProvider, SqlGenerationProvider {
+    private final QueryEngineProperties.Provider provider;
     private final HttpClient client;
     private final JsonMapper json;
 
-    public OpenAiClient(Settings settings, JsonMapper json) {
+    public OpenAiCompatibleClient(QueryEngineProperties settings, JsonMapper json) {
         provider = settings.provider();
         this.json = json;
         client = HttpClient.newBuilder().connectTimeout(provider.timeout()).build();
@@ -31,7 +31,7 @@ public class OpenAiClient implements EmbeddingProvider, SqlGenerationProvider {
 
     private JsonNode post(String path, Object body) {
         if (!provider.configured())
-            throw Problem.unavailable("Model configuration (check OPENAI_API_KEY)");
+            throw ApiException.unavailable("Model configuration (check OPENAI_API_KEY)");
         try {
             var request =
                     HttpRequest.newBuilder(URI.create(provider.url() + path))
@@ -45,20 +45,20 @@ public class OpenAiClient implements EmbeddingProvider, SqlGenerationProvider {
             var response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 429) throw limitError(path, response);
             if (response.statusCode() != 200)
-                throw Problem.unavailable("Model provider (HTTP " + response.statusCode() + ")");
+                throw ApiException.unavailable("Model provider (HTTP " + response.statusCode() + ")");
             return json.readTree(response.body());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw Problem.unavailable("Model provider");
-        } catch (Problem p) {
+            throw ApiException.unavailable("Model provider");
+        } catch (ApiException p) {
             throw p;
         } catch (Exception e) {
-            throw Problem.unavailable("Model provider");
+            throw ApiException.unavailable("Model provider");
         }
     }
 
     // Only expose known error categories. Upstream messages can contain request details.
-    private Problem limitError(String path, HttpResponse<String> response) {
+    private ApiException limitError(String path, HttpResponse<String> response) {
         String operation = path.equals("/embeddings") ? "Embedding" : "SQL generation";
         String prefix = operation + " provider (HTTP 429). ";
         String code = "";
@@ -79,18 +79,18 @@ public class OpenAiClient implements EmbeddingProvider, SqlGenerationProvider {
             case "insufficient_quota" -> "Insufficient API quota. Check billing and usage limits.";
             default -> null;
         };
-        if (reason != null) return new Problem(503, "PROVIDER_QUOTA", prefix + reason);
+        if (reason != null) return new ApiException(503, "PROVIDER_QUOTA", prefix + reason);
         if (type.equals("insufficient_quota")) {
-            return new Problem(503, "PROVIDER_QUOTA", prefix + "Insufficient API quota. Check API billing.");
+            return new ApiException(503, "PROVIDER_QUOTA", prefix + "Insufficient API quota. Check API billing.");
         }
         if (code.equals("rate_limit_exceeded") || code.equals("slow_down") || type.equals("rate_limit_error")) {
             String retry = response.headers().firstValue("Retry-After")
                     .filter(seconds -> seconds.matches("[0-9]{1,8}"))
                     .map(seconds -> "Retry after " + seconds + " seconds.")
                     .orElse("Wait before retrying.");
-            return new Problem(503, "PROVIDER_RATE_LIMIT", prefix + "Rate limit reached. " + retry);
+            return new ApiException(503, "PROVIDER_RATE_LIMIT", prefix + "Rate limit reached. " + retry);
         }
-        return new Problem(503, "PROVIDER_LIMIT", prefix + "Check provider usage limits and API billing.");
+        return new ApiException(503, "PROVIDER_LIMIT", prefix + "Check provider usage limits and API billing.");
     }
 
     public List<float[]> embed(List<String> inputs) {
@@ -107,15 +107,15 @@ public class OpenAiClient implements EmbeddingProvider, SqlGenerationProvider {
                         .path("data");
         float[][] batch = new float[inputs.size()][];
         if (!data.isArray() || data.size() != batch.length)
-            throw Problem.unavailable("Embedding batch");
+            throw ApiException.unavailable("Embedding batch");
         for (var item : data) {
             int i = item.path("index").asInt(-1);
             var vector = item.path("embedding");
             if (i < 0 || i >= batch.length || batch[i] != null || !vector.isArray())
-                throw Problem.unavailable("Embedding response");
+                throw ApiException.unavailable("Embedding response");
             batch[i] = new float[vector.size()];
             for (int j = 0; j < vector.size(); j++) {
-                if (!vector.get(j).isNumber()) throw Problem.unavailable("Embedding value");
+                if (!vector.get(j).isNumber()) throw ApiException.unavailable("Embedding value");
                 batch[i][j] = vector.get(j).floatValue();
             }
         }
@@ -141,7 +141,7 @@ public class OpenAiClient implements EmbeddingProvider, SqlGenerationProvider {
                                 1500));
         var choice = response.path("choices").path(0);
         if (!"stop".equals(choice.path("finish_reason").asString("")))
-            throw Problem.unavailable("Incomplete generation");
+            throw ApiException.unavailable("Incomplete generation");
         return choice.path("message").path("content").asString("");
     }
 }

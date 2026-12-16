@@ -1,6 +1,6 @@
 package com.nl2query.query_engine.schema;
 
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
@@ -20,13 +20,13 @@ import java.util.*;
 public class SchemaController {
     private final JdbcTemplate knowledge, business;
     private final SchemaSynchronizationService sync;
-    private final Settings config;
+    private final QueryEngineProperties config;
     private final StringRedisTemplate redis;
 
     public SchemaController(
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate knowledge,
             @Qualifier("businessJdbcTemplate") JdbcTemplate business,
-            Settings config,
+            QueryEngineProperties config,
             StringRedisTemplate redis,
             SchemaSynchronizationService sync) {
         this.sync = sync;
@@ -68,7 +68,7 @@ public class SchemaController {
         try {
             sync.checkDimensions();
             result.put("knowledge", status());
-        } catch (com.nl2query.query_engine.common.Problem problem) {
+        } catch (com.nl2query.query_engine.common.ApiException problem) {
             result.put("knowledge", problem.getMessage());
         } catch (RuntimeException e) {
             result.put("knowledge", "unavailable or missing active schema");

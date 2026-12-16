@@ -23,11 +23,11 @@ import java.util.*;
 @RequestMapping("/api/v1")
 public class ChatController {
     private final ChatOrchestrator chat;
-    private final ConversationService sessions;
+    private final RedisSessionStore sessions;
     private final QueryAuditService history;
 
     public ChatController(
-            ChatOrchestrator chat, ConversationService sessions, QueryAuditService history) {
+            ChatOrchestrator chat, RedisSessionStore sessions, QueryAuditService history) {
         this.chat = chat;
         this.sessions = sessions;
         this.history = history;
@@ -66,7 +66,7 @@ public class ChatController {
                     String correction) {}
 
     @PostMapping("/sessions")
-    public ConversationService.Session create(@Valid @RequestBody User request) {
+    public RedisSessionStore.Session create(@Valid @RequestBody User request) {
         return sessions.create(request.userId());
     }
 

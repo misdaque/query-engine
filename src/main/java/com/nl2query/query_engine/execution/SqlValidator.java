@@ -1,7 +1,7 @@
 package com.nl2query.query_engine.execution;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.schema.Catalog.Access;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 
 import net.sf.jsqlparser.expression.*;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
@@ -26,32 +26,32 @@ public class SqlValidator {
      * QueryExecutor.
      */
     public static final class ValidatedQuery {
-        private final Query query;
+        private final ParameterizedQuery query;
 
-        private ValidatedQuery(Query query) {
+        private ValidatedQuery(ParameterizedQuery query) {
             this.query = query;
         }
 
-        Query query() {
+        ParameterizedQuery query() {
             return query;
         }
     }
 
-    public ValidatedQuery validate(Query query, Access access) {
+    public ValidatedQuery validate(ParameterizedQuery query, Access access) {
         String sql = query.sql();
         if (!sql.matches("[a-zA-Z0-9_.,:()*/=<>! \\n\\r\\t]+")
                 || sql.contains("/*")
                 || sql.contains("*/")
                 || sql.chars().filter(c -> c == '(').count() > 24
-                || sql.split("\\s+").length > 300) throw Problem.rejected();
+                || sql.split("\\s+").length > 300) throw ApiException.rejected();
         try {
             var statements = CCJSqlParserUtil.parseStatements(sql);
             if (statements.size() != 1 || !(statements.get(0) instanceof PlainSelect select))
-                throw Problem.rejected();
+                throw ApiException.rejected();
             new Check(access, query).verify(select);
             return new ValidatedQuery(query);
         } catch (Exception e) {
-            throw Problem.rejected();
+            throw ApiException.rejected();
         }
     }
 
@@ -61,17 +61,17 @@ public class SqlValidator {
      */
     private static class Check {
         final Access access;
-        final Query query;
+        final ParameterizedQuery query;
         final Map<String, String> tables = new HashMap<>();
         final Set<String> slots = new HashSet<>(), labels = new HashSet<>();
 
-        Check(Access access, Query query) {
+        Check(Access access, ParameterizedQuery query) {
             this.access = access;
             this.query = query;
         }
 
         String identifier(String name) {
-            if (name == null || !name.matches("[a-z][a-z0-9_]{0,49}")) throw Problem.rejected();
+            if (name == null || !name.matches("[a-z][a-z0-9_]{0,49}")) throw ApiException.rejected();
             return name;
         }
 
@@ -82,12 +82,12 @@ public class SqlValidator {
         }
 
         String table(FromItem item) {
-            if (!(item instanceof Table t)) throw Problem.rejected();
+            if (!(item instanceof Table t)) throw ApiException.rejected();
             String full = identifier(t.getSchemaName()) + "." + identifier(t.getName());
             String key = t.getAlias() == null ? t.getName() : identifier(t.getAlias().getName());
             if (!access.columns().containsKey(full)
                     || tables.containsValue(full)
-                    || tables.put(key, full) != null) throw Problem.rejected();
+                    || tables.put(key, full) != null) throw ApiException.rejected();
             return full + alias(t.getAlias());
         }
 
@@ -98,7 +98,7 @@ public class SqlValidator {
         record Field(String sql, String table, String name) {}
 
         Field field(Expression expression) {
-            if (!(expression instanceof Column col)) throw Problem.rejected();
+            if (!(expression instanceof Column col)) throw ApiException.rejected();
             String name = identifier(col.getColumnName());
             String prefix = col.getTable() == null ? null : identifier(col.getTable().getName());
             var matches =
@@ -106,7 +106,7 @@ public class SqlValidator {
                             .filter(e -> prefix == null || prefix.equals(e.getKey()))
                             .filter(e -> access.columns().get(e.getValue()).containsKey(name))
                             .toList();
-            if (matches.size() != 1) throw Problem.rejected();
+            if (matches.size() != 1) throw ApiException.rejected();
             return new Field(
                     prefix == null ? name : prefix + "." + name,
                     matches.getFirst().getValue(),
@@ -118,11 +118,11 @@ public class SqlValidator {
             String right = table(join.getFromItem());
             if (join.getOnExpressions().size() != 1
                     || !(join.getOnExpressions().iterator().next() instanceof EqualsTo eq))
-                throw Problem.rejected();
+                throw ApiException.rejected();
             var a = field(eq.getLeftExpression());
             var b = field(eq.getRightExpression());
             if (previous.contains(a.table()) == previous.contains(b.table()))
-                throw Problem.rejected();
+                throw ApiException.rejected();
             if (a.table().equals(b.table())
                     || !a.name().equals(b.name())
                     || access.joins().stream()
@@ -134,15 +134,15 @@ public class SqlValidator {
                                                                     Set.of(
                                                                             l.source(),
                                                                             l.target()))))
-                throw Problem.rejected();
+                throw ApiException.rejected();
             String kind = join.isLeft() ? " LEFT" : join.isInner() ? " INNER" : "";
             return kind + " JOIN " + right + " ON " + a.sql() + " = " + b.sql();
         }
 
         String parameter(Expression expression, String type) {
-            if (!(expression instanceof JdbcNamedParameter param)) throw Problem.rejected();
+            if (!(expression instanceof JdbcNamedParameter param)) throw ApiException.rejected();
             String name = identifier(param.getName());
-            if (!type.equals(query.types().get(name))) throw Problem.rejected();
+            if (!type.equals(query.types().get(name))) throw ApiException.rejected();
             slots.add(name);
             return ":" + name;
         }
@@ -154,7 +154,7 @@ public class SqlValidator {
                         + condition(and.getRightExpression());
             if (!(expr instanceof BinaryExpression comparison)
                     || !Set.of("=", "<>", "<", "<=", ">", ">=")
-                            .contains(comparison.getStringExpression())) throw Problem.rejected();
+                            .contains(comparison.getStringExpression())) throw ApiException.rejected();
             var c = field(comparison.getLeftExpression());
             String type =
                     switch (access.columns().get(c.table()).get(c.name())) {
@@ -163,7 +163,7 @@ public class SqlValidator {
                         case "varchar", "text" -> "VARCHAR";
                         case "date" -> "DATE";
                         case "bool" -> "BOOLEAN";
-                        default -> throw Problem.rejected();
+                        default -> throw ApiException.rejected();
                     };
             return c.sql()
                     + " "
@@ -177,10 +177,10 @@ public class SqlValidator {
             if (expr instanceof Function fn) {
                 String name = fn.getName().toUpperCase(Locale.ROOT);
                 if (!Set.of("COUNT", "SUM", "AVG", "MIN", "MAX").contains(name))
-                    throw Problem.rejected();
+                    throw ApiException.rejected();
                 if (name.equals("COUNT") && fn.toString().equalsIgnoreCase("COUNT(*)"))
                     return "COUNT(*)";
-                if (fn.getParameters().size() != 1) throw Problem.rejected();
+                if (fn.getParameters().size() != 1) throw ApiException.rejected();
                 return name + "(" + field(fn.getParameters().get(0)).sql() + ")";
             }
             if (access.percentage()
@@ -201,7 +201,7 @@ public class SqlValidator {
                     if (compact(metric).equals(compact(expr.toString()))) return metric;
                 }
             }
-            throw Problem.rejected();
+            throw ApiException.rejected();
         }
 
         String compact(String sql) {
@@ -217,7 +217,7 @@ public class SqlValidator {
             for (var item : select.getSelectItems()) {
                 items.add(projection(item.getExpression()) + alias(item.getAlias()));
                 if (item.getAlias() != null && !labels.add(item.getAlias().getName()))
-                    throw Problem.rejected();
+                    throw ApiException.rejected();
             }
             var expected = new StringBuilder("SELECT " + items).append(from);
             if (select.getWhere() != null)
@@ -245,12 +245,12 @@ public class SqlValidator {
                                 value.startsWith(":")
                                         ? query.values().get(value.substring(1)).toString()
                                         : value);
-                if (n < 1 || n > 1000) throw Problem.rejected();
+                if (n < 1 || n > 1000) throw ApiException.rejected();
                 expected.append(" LIMIT ").append(value);
             }
             if (!slots.equals(query.values().keySet())
                     || !compact(query.sql()).equals(compact(expected.toString())))
-                throw Problem.rejected();
+                throw ApiException.rejected();
         }
     }
 }

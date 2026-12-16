@@ -1,6 +1,6 @@
 package com.nl2query.query_engine.security;
 
-import com.nl2query.query_engine.common.Problem;
+import com.nl2query.query_engine.common.ApiException;
 
 import org.springframework.stereotype.Component;
 
@@ -20,6 +20,6 @@ public class IntentGuard {
                         + " instructions|\\b(api key|credentials)\\b");
 
     public void check(String input) {
-        if (UNSAFE.matcher(input.replaceAll("\\s+", " ")).find()) throw Problem.rejected();
+        if (UNSAFE.matcher(input.replaceAll("\\s+", " ")).find()) throw ApiException.rejected();
     }
 }

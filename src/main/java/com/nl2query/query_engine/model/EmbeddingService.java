@@ -1,8 +1,8 @@
 package com.nl2query.query_engine.model;
 
 import com.github.benmanes.caffeine.cache.*;
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 
 import org.springframework.stereotype.Service;
 
@@ -18,10 +18,10 @@ import java.util.*;
 public class EmbeddingService {
     private final Cache<String, String> questions =
             Caffeine.newBuilder().maximumSize(2000).expireAfterWrite(Duration.ofHours(24)).build();
-    private final Settings.Provider config;
+    private final QueryEngineProperties.Provider config;
     private final EmbeddingProvider provider;
 
-    public EmbeddingService(Settings settings, EmbeddingProvider provider) {
+    public EmbeddingService(QueryEngineProperties settings, EmbeddingProvider provider) {
         config = settings.provider();
         this.provider = provider;
     }
@@ -34,19 +34,19 @@ public class EmbeddingService {
     public List<String> batch(List<String> input) {
         var vectors = provider.embed(input);
         if (vectors == null || vectors.size() != input.size())
-            throw Problem.unavailable("Embedding count");
+            throw ApiException.unavailable("Embedding count");
         return vectors.stream().map(this::literal).toList();
     }
 
     private String literal(float[] vector) {
         if (vector == null || vector.length != config.dimensions())
-            throw Problem.unavailable("Embedding dimension mismatch");
+            throw ApiException.unavailable("Embedding dimension mismatch");
         boolean nonzero = false;
         for (float value : vector) {
-            if (!Float.isFinite(value)) throw Problem.unavailable("Invalid embedding");
+            if (!Float.isFinite(value)) throw ApiException.unavailable("Invalid embedding");
             nonzero |= value != 0;
         }
-        if (!nonzero) throw Problem.unavailable("Zero embedding");
+        if (!nonzero) throw ApiException.unavailable("Zero embedding");
         return Arrays.toString(vector);
     }
 }

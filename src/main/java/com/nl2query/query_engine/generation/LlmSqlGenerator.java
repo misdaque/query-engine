@@ -1,9 +1,9 @@
 package com.nl2query.query_engine.generation;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.execution.Query;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.model.SqlGenerationProvider;
-import com.nl2query.query_engine.retrieval.SchemaRetriever.Context;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 
 import org.springframework.stereotype.Service;
 
@@ -19,7 +19,7 @@ import java.util.*;
  */
 @Service
 public class LlmSqlGenerator implements SqlGenerator {
-    private final PromptBuilder prompts;
+    private final SqlPromptBuilder prompts;
     private final SqlGenerationProvider provider;
     private static final JsonMapper MAPPER =
             JsonMapper.builder()
@@ -29,13 +29,13 @@ public class LlmSqlGenerator implements SqlGenerator {
                             DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .build();
 
-    public LlmSqlGenerator(PromptBuilder prompts, SqlGenerationProvider provider) {
+    public LlmSqlGenerator(SqlPromptBuilder prompts, SqlGenerationProvider provider) {
         this.prompts = prompts;
         this.provider = provider;
     }
 
-    public Query generate(
-            String question, Context context, Query expected, PromptBuilder.Correction correction) {
+    public ParameterizedQuery generate(
+            String question, Context context, ParameterizedQuery expected, SqlPromptBuilder.Correction correction) {
         String input = prompts.input(question, context, expected, correction);
         for (int attempt = 0; attempt < 2; attempt++) {
             String instructions = prompts.instructions();
@@ -47,20 +47,20 @@ public class LlmSqlGenerator implements SqlGenerator {
             String response = provider.generate(instructions, input);
             try {
                 var query = parse(response);
-                if (expected != null && !expected.equals(query)) throw Problem.rejected();
+                if (expected != null && !expected.equals(query)) throw ApiException.rejected();
                 return query;
-            } catch (Problem p) {
+            } catch (ApiException p) {
                 if (!p.code.equals("INVALID_MODEL_OUTPUT") || attempt == 1) throw p;
             }
         }
         throw invalid();
     }
 
-    private static Problem invalid() {
-        return new Problem(503, "INVALID_MODEL_OUTPUT", "Invalid structured generation response.");
+    private static ApiException invalid() {
+        return new ApiException(503, "INVALID_MODEL_OUTPUT", "Invalid structured generation response.");
     }
 
-    public static Query parse(String raw) {
+    public static ParameterizedQuery parse(String raw) {
         try {
             var node = MAPPER.readTree(raw);
             if (!node.isObject()
@@ -70,13 +70,13 @@ public class LlmSqlGenerator implements SqlGenerator {
             String status = node.get("status").asString("");
             if (!status.equals("SUCCESS")) {
                 if (!node.get("sql").isNull() || !node.get("parameters").isEmpty()) throw invalid();
-                if (status.equals("REJECTED")) throw Problem.rejected();
+                if (status.equals("REJECTED")) throw ApiException.rejected();
                 String question = node.get("clarification").asString("");
                 if (!status.equals("CLARIFICATION_REQUIRED")
                         || !node.get("clarification").isString()
                         || question.isBlank()
                         || question.length() > 300) throw invalid();
-                throw new Problem(422, status, question);
+                throw new ApiException(422, status, question);
             }
             if (!node.get("sql").isString() || !node.get("clarification").isNull()) throw invalid();
             var values = new HashMap<String, Object>();
@@ -89,8 +89,8 @@ public class LlmSqlGenerator implements SqlGenerator {
                 if (types.put(name, p.get("type").asString()) != null) throw invalid();
                 values.put(name, MAPPER.treeToValue(p.get("value"), Object.class));
             }
-            return new Query(node.get("sql").asString(), values, types);
-        } catch (Problem p) {
+            return new ParameterizedQuery(node.get("sql").asString(), values, types);
+        } catch (ApiException p) {
             throw p;
         } catch (RuntimeException e) {
             throw invalid();

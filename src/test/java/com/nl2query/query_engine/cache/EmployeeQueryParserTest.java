@@ -12,7 +12,7 @@ import java.util.List;
  * Checks operator phrases, salary units, aliases, and equivalent employee requests. It verifies
  * that different filters change the signature and unsupported wording prevents automatic reuse.
  */
-class EmployeeGrammarTest {
+class EmployeeQueryParserTest {
     @ParameterizedTest
     @CsvSource({
         "more than,GT",
@@ -25,7 +25,7 @@ class EmployeeGrammarTest {
     })
     void operators(String phrase, String expected) {
         var result =
-                EmployeeGrammar.extract(
+                EmployeeQueryParser.extract(
                                 "Show staff members working in Mumbai and earning "
                                         + phrase
                                         + " 1.5 lakhs")
@@ -38,20 +38,20 @@ class EmployeeGrammarTest {
 
     @Test
     void findAndShowProduceTheSameListQuery() {
-        var show = EmployeeGrammar.extract("Show employees earning less than 1 lakh").orElseThrow();
-        var find = EmployeeGrammar.extract("Find employees earning less than 1 lakh").orElseThrow();
+        var show = EmployeeQueryParser.extract("Show employees earning less than 1 lakh").orElseThrow();
+        var find = EmployeeQueryParser.extract("Find employees earning less than 1 lakh").orElseThrow();
         assertThat(find).isEqualTo(show);
         assertThat(find.signature()).containsEntry("operation", "LIST").containsEntry("salaryOperator", "LT");
         assertThat(find.query().values()).containsEntry("salary", new java.math.BigDecimal("100000"));
-        assertThat(EmployeeGrammar.extract("Find employees earning less than 1 lakh excluding contractors"))
+        assertThat(EmployeeQueryParser.extract("Find employees earning less than 1 lakh excluding contractors"))
                 .isEmpty();
     }
 
     @Test
     void structuralDifferences() {
         var original =
-                EmployeeGrammar.extract("Show employees earning more than 1 lakh").orElseThrow();
-        var equivalent = EmployeeGrammar.extract("List empl earning above 2 lakh").orElseThrow();
+                EmployeeQueryParser.extract("Show employees earning more than 1 lakh").orElseThrow();
+        var equivalent = EmployeeQueryParser.extract("List empl earning above 2 lakh").orElseThrow();
         assertThat(equivalent.signature()).isEqualTo(original.signature());
         assertThat(equivalent.query().values()).isNotEqualTo(original.query().values());
         for (String question :
@@ -61,7 +61,7 @@ class EmployeeGrammarTest {
                         "calculate total salary of staff",
                         "calculate average salary of employees",
                         "show employees earning below 1 lakh"))
-            assertThat(EmployeeGrammar.extract(question).orElseThrow().signature())
+            assertThat(EmployeeQueryParser.extract(question).orElseThrow().signature())
                     .isNotEqualTo(original.signature());
         for (String suffix :
                 List.of(
@@ -72,7 +72,7 @@ class EmployeeGrammarTest {
                         " or less",
                         ";",
                         " USD"))
-            assertThat(EmployeeGrammar.extract("show employees earning above 1 lakh" + suffix))
+            assertThat(EmployeeQueryParser.extract("show employees earning above 1 lakh" + suffix))
                     .isEmpty();
     }
 }

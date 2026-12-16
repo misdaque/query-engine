@@ -1,10 +1,10 @@
 package com.nl2query.query_engine.generation;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
-import com.nl2query.query_engine.execution.Query;
-import com.nl2query.query_engine.retrieval.SchemaRetriever.Context;
-import com.nl2query.query_engine.schema.DemoSchema;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
+import com.nl2query.query_engine.execution.ParameterizedQuery;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
+import com.nl2query.query_engine.schema.SchemaAllowlist;
 
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
@@ -21,7 +21,7 @@ import java.util.*;
  * supplied and enforces the context size limit.
  */
 @Component
-public class PromptBuilder {
+public class SqlPromptBuilder {
     private final String instructions;
 
     public String instructions() {
@@ -31,7 +31,7 @@ public class PromptBuilder {
     private final JsonMapper json;
     private final int budget;
 
-    public PromptBuilder(JsonMapper json, Settings config) throws IOException {
+    public SqlPromptBuilder(JsonMapper json, QueryEngineProperties config) throws IOException {
         this.json = json;
         budget = config.retrieval().maxContextChars();
         instructions =
@@ -45,19 +45,19 @@ public class PromptBuilder {
      */
     public record Correction(String originalQuestion, String previousSql, String correction) {}
 
-    public String input(String question, Context context, Query expected, Correction correction) {
+    public String input(String question, Context context, ParameterizedQuery expected, Correction correction) {
         var access = context.access();
         var data = new LinkedHashMap<String, Object>();
         data.put("schema", access.columns());
-        data.put("joins", access.joins().stream().map(DemoSchema.Link::expression).toList());
-        if (access.percentage()) data.put("studentPercentage", DemoSchema.PERCENTAGE);
+        data.put("joins", access.joins().stream().map(SchemaAllowlist.Link::expression).toList());
+        if (access.percentage()) data.put("studentPercentage", SchemaAllowlist.PERCENTAGE);
         if (expected != null) data.put("canonicalEmployeeQuery", expected);
         if (correction != null) data.put("refinement", correction);
         data.put("examples", context.examples());
         data.put("question", question);
         var input = json.writeValueAsString(data);
         if (input.length() > budget)
-            throw new Problem(422, "CLARIFICATION_REQUIRED", "Please narrow your question.");
+            throw new ApiException(422, "CLARIFICATION_REQUIRED", "Please narrow your question.");
         return input;
     }
 }

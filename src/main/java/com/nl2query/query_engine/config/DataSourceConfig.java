@@ -16,9 +16,9 @@ import javax.sql.DataSource;
  * query execution.
  */
 @Configuration
-@EnableConfigurationProperties(Settings.class)
+@EnableConfigurationProperties(QueryEngineProperties.class)
 public class DataSourceConfig {
-    private HikariDataSource pool(Settings.Db db, boolean readOnly) {
+    private HikariDataSource pool(QueryEngineProperties.Db db, boolean readOnly) {
         var pool = new HikariDataSource();
         pool.setJdbcUrl(db.url());
         pool.setUsername(db.username());
@@ -33,14 +33,14 @@ public class DataSourceConfig {
     }
 
     @Bean
-    HikariDataSource knowledgeDataSource(Settings config) {
+    HikariDataSource knowledgeDataSource(QueryEngineProperties config) {
         if (config.knowledgeDb().url().equals(config.businessDb().url()))
             throw new IllegalArgumentException("Separate databases required");
         return pool(config.knowledgeDb(), false);
     }
 
     @Bean
-    HikariDataSource businessDataSource(Settings config) {
+    HikariDataSource businessDataSource(QueryEngineProperties config) {
         return pool(config.businessDb(), true);
     }
 

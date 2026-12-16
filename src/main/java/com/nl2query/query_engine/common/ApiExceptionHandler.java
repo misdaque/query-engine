@@ -14,14 +14,14 @@ import java.util.UUID;
  * failures receive a generic message to keep internal exception details out of API responses.
  */
 @RestControllerAdvice(basePackages = "com.nl2query.query_engine")
-public class Errors {
+public class ApiExceptionHandler {
     /**
      * Returns a stable error code and message with the affected query ID when available.
      */
     record ErrorBody(String code, String message, UUID queryId) {}
 
-    @ExceptionHandler(Problem.class)
-    ResponseEntity<ErrorBody> problem(Problem e) {
+    @ExceptionHandler(ApiException.class)
+    ResponseEntity<ErrorBody> problem(ApiException e) {
         return ResponseEntity.status(e.status)
                 .body(new ErrorBody(e.code, e.getMessage(), e.queryId));
     }
@@ -33,11 +33,11 @@ public class Errors {
         MissingServletRequestParameterException.class
     })
     ResponseEntity<ErrorBody> invalid() {
-        return problem(Problem.invalid());
+        return problem(ApiException.invalid());
     }
 
     @ExceptionHandler(Exception.class)
     ResponseEntity<ErrorBody> other() {
-        return problem(Problem.unavailable("Application dependency"));
+        return problem(ApiException.unavailable("Application dependency"));
     }
 }

@@ -2,8 +2,8 @@ package com.nl2query.query_engine.model;
 
 import static org.assertj.core.api.Assertions.*;
 
-import com.nl2query.query_engine.common.Problem;
-import com.nl2query.query_engine.config.Settings;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
@@ -19,7 +19,7 @@ import java.util.*;
  * Uses a local HTTP server to check model request formatting, embedding order, and provider error
  * handling without calling an external model.
  */
-class OpenAiClientTest {
+class OpenAiCompatibleClientTest {
     @Test
     void sendsSeparateMessagesAndRestoresEmbeddingOrder() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -74,7 +74,7 @@ class OpenAiClientTest {
         server.start();
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort();
-            var client = new OpenAiClient(settings(url), json);
+            var client = new OpenAiCompatibleClient(settings(url), json);
             var batch = client.embed(List.of("first", "second"));
             assertThat(batch.getFirst()).containsExactly(0f, 1f);
             assertThat(client.generate("rules", "question")).isEqualTo("{}");
@@ -84,16 +84,16 @@ class OpenAiClientTest {
             assertThat(messages.path(1).path("content").asString()).isEqualTo("question");
             assertThatThrownBy(
                             () ->
-                                    new OpenAiClient(settings(url + "/error"), json)
+                                    new OpenAiCompatibleClient(settings(url + "/error"), json)
                                             .generate("rules", "question"))
-                    .isInstanceOf(Problem.class)
+                    .isInstanceOf(ApiException.class)
                     .hasMessageContaining("429")
                     .hasMessageNotContaining("private");
             for (var entry : Map.of("quota", "Insufficient API quota", "rate", "Retry after 12 seconds",
                     "project", "Project spend limit reached").entrySet()) {
-                var limited = new OpenAiClient(settings(url + "/error/" + entry.getKey()), json);
+                var limited = new OpenAiCompatibleClient(settings(url + "/error/" + entry.getKey()), json);
                 assertThatThrownBy(() -> limited.embed(List.of("test")))
-                        .isInstanceOf(Problem.class)
+                        .isInstanceOf(ApiException.class)
                         .hasMessageContaining("Embedding")
                         .hasMessageContaining(entry.getValue())
                         .hasMessageNotContaining("private");
@@ -103,11 +103,11 @@ class OpenAiClientTest {
         }
     }
 
-    private Settings settings(String base) {
-        return new Settings(
+    private QueryEngineProperties settings(String base) {
+        return new QueryEngineProperties(
                 null,
                 null,
-                new Settings.Provider(
+                new QueryEngineProperties.Provider(
                         base,
                         "test-only",
                         "mock-embeddings",
