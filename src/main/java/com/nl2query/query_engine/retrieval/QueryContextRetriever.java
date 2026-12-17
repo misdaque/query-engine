@@ -47,7 +47,7 @@ public class QueryContextRetriever {
      */
     private record Chunk(String table, UUID id, List<String> aliases, String domain) {}
 
-    public Context retrieve(String question, String vector, Access access) {
+    public Context retrieve(String question, String vector, Access access, boolean includeExamples) {
         var v = access.version();
         String words = " " + question.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]+", " ") + " ";
         var chunks =
@@ -100,6 +100,7 @@ public class QueryContextRetriever {
             throw new ApiException(
                     422, "CLARIFICATION_REQUIRED", "Which business domain should be queried?");
         var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
+        if (!includeExamples) return new Context(scoped, ids, List.of());
         var candidates =
                 db.queryForList(
                         """

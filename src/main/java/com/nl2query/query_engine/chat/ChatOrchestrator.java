@@ -83,17 +83,18 @@ public class ChatOrchestrator {
             long latencyMs,
             Map<String, Object> diagnostics) {}
 
-    public Response ask(String user, UUID session, String text, UUID parent) {
-        return process(user, session, text, parent, true);
+    public Response ask(String user, UUID session, String text, UUID parent, boolean readSemanticCache) {
+        return process(user, session, text, parent, true, readSemanticCache);
     }
 
-    public Response askAsGuest(String question) {
+    public Response askAsGuest(String question, boolean readSemanticCache) {
         // query_history requires both identifiers. This UUID groups only this execution.
-        return process("guest", UUID.randomUUID(), question, null, false);
+        return process("guest", UUID.randomUUID(), question, null, false, readSemanticCache);
     }
 
     private Response process(
-            String user, UUID session, String text, UUID parent, boolean useSession) {
+            String user, UUID session, String text, UUID parent, boolean useSession,
+            boolean readSemanticCache) {
         long start = System.nanoTime();
         if (useSession) sessions.activity(user, session, "touch", null);
         SqlPromptBuilder.Correction correction = null;
@@ -128,7 +129,8 @@ public class ChatOrchestrator {
                                 Instant.now()));
             }
             guard.check(question);
-            response = run(id, parent, version, question, correction, start);
+            response = run(id, parent, version, question, correction, start,
+                    readSemanticCache && settings.semanticCache().enabled());
         } catch (RuntimeException failure) {
             ApiException problem =
                     failure instanceof ApiException p ? p : ApiException.unavailable("Query processing");
@@ -191,7 +193,8 @@ public class ChatOrchestrator {
             SchemaCatalogRepository.Version version,
             String question,
             SqlPromptBuilder.Correction correction,
-            long start) {
+            long start,
+            boolean readCache) {
         var diagnostics = new LinkedHashMap<String, Object>();
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
@@ -206,11 +209,15 @@ public class ChatOrchestrator {
             }
         });
         String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
-        var search =
-                timed(
-                        diagnostics,
-                        "semanticSearchMs",
-                        () -> cache.search(question, parsed, vector, version));
+        // Schema RAG always needs the question vector. Only saved SQL reads are optional.
+        SqlTemplateCache.Search search;
+        if (readCache) {
+            search = timed(diagnostics, "semanticSearchMs",
+                    () -> cache.search(question, parsed, vector, version));
+        } else {
+            diagnostics.put("semanticSearchMs", 0L);
+            search = SqlTemplateCache.Search.disabled();
+        }
         var hit = search.hit();
         diagnostics.put("semanticCandidates", search.candidates());
         diagnostics.put("cacheOutcome", search.outcome());
@@ -229,7 +236,7 @@ public class ChatOrchestrator {
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
             var context =
-                    timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access));
+                    timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access, readCache));
             diagnostics.put("selectedTables", context.access().columns().keySet());
             diagnostics.put("selectedChunks", context.chunks());
             diagnostics.put("exampleCount", context.examples().size());

@@ -32,6 +32,8 @@ class GuestQueryTest {
         var history = mock(QueryAuditService.class);
         var catalog = mock(SchemaCatalogRepository.class);
         var embeddings = mock(EmbeddingService.class);
+        var settings = mock(QueryEngineProperties.class);
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 5, 0.9));
         var cache = mock(SqlTemplateCache.class);
         var executor = mock(QueryExecutor.class);
         var chat =
@@ -46,7 +48,7 @@ class GuestQueryTest {
                         mock(SqlGenerator.class),
                         new SqlValidator(),
                         executor,
-                        mock(QueryEngineProperties.class));
+                        settings);
         var mvc =
                 MockMvcBuilders.standaloneSetup(new ChatController(chat, sessions, history))
                         .setControllerAdvice(new ApiExceptionHandler())

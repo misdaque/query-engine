@@ -20,7 +20,7 @@ class EmbeddingServiceTest {
             new QueryEngineProperties(
                     null,
                     null,
-                    new QueryEngineProperties.Provider("", "", "test", "1", 2, "test", Duration.ofSeconds(1)),
+                    new QueryEngineProperties.Provider("", "", "test", "1", 2, "test", null, Duration.ofSeconds(1)),
                     null,
                     null,
                     null,

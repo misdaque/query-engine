@@ -66,7 +66,7 @@ class SchemaDiscoveryTest {
             var tx = new JdbcTransactionManager(knowledge);
             var config = mock(QueryEngineProperties.class);
             when(config.provider()).thenReturn(new QueryEngineProperties.Provider(
-                    "", "", "fixture", "v1", 1536, "unused", null));
+                    "", "", "fixture", "v1", 1536, "unused", null, null));
             when(config.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000));
             var retrieval = new QueryContextRetriever(
                     db, config, new SqlValidator(), mock(QueryAuditService.class));
@@ -107,11 +107,11 @@ class SchemaDiscoveryTest {
                     assertThat(original.joins()).contains(
                             new SchemaLink("billing.invoices", "billing.buyers", "buyer_id", "id"));
                     assertThat(original.percentage()).isTrue();
-                    assertThat(retrieval.retrieve("Show invoices and receipts", fixture, original)
+                    assertThat(retrieval.retrieve("Show invoices and receipts", fixture, original, true)
                             .access().columns()).containsOnlyKeys("billing.buyers", "billing.invoices", "public.receipts");
-                    assertThat(retrieval.retrieve("Count staff members", fixture, original)
+                    assertThat(retrieval.retrieve("Count staff members", fixture, original, true)
                             .access().columns()).containsKey("hr.employee123");
-                    assertThatThrownBy(() -> retrieval.retrieve("Show students and invoices", fixture, original))
+                    assertThatThrownBy(() -> retrieval.retrieve("Show students and invoices", fixture, original, true))
                             .isInstanceOfSatisfying(ApiException.class,
                                     e -> assertThat(e.code).isEqualTo("CLARIFICATION_REQUIRED"));
                     var query = new ParameterizedQuery(

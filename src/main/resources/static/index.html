@@ -63,8 +63,13 @@
           <textarea id="question" rows="2" maxlength="2000" aria-label="Question" placeholder="Ask a question about your data…" required></textarea>
           <div class="tools">
             <span id="model"><svg><use href="#spark"/></svg><span>Local model</span></span>
+            <label class="cache-toggle" title="Turn off to generate fresh SQL. Five-star feedback still saves approved queries.">
+              Semantic cache reads
+              <input id="cache-reads" type="checkbox" role="switch" checked aria-describedby="cache-note">
+            </label>
             <button id="send" aria-label="Send question" title="Send question (Enter)" disabled><svg><use href="#up"/></svg></button>
           </div>
+          <p id="cache-note" hidden>Each question uses RAG and the LLM. Five-star feedback still saves SQL.</p>
         </form>
         <section id="suggestions" aria-label="Suggested questions">
           <button><svg><use href="#users"/></svg><svg><use href="#diagonal"/></svg><span>Show employees earning more than 1 lakh</span></button>

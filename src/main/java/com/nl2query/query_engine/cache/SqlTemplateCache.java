@@ -47,7 +47,11 @@ public class SqlTemplateCache {
      * Summarizes the lookup outcome, evaluated candidates, and selected template when reuse
      * succeeds.
      */
-    public record Search(Hit hit, List<Candidate> candidates, String outcome) {}
+    public record Search(Hit hit, List<Candidate> candidates, String outcome) {
+        public static Search disabled() {
+            return new Search(null, List.of(), "DISABLED");
+        }
+    }
 
     public Search search(
             String question, Optional<EmployeeQueryParser.Match> parsed, String vector, Version v) {
@@ -77,7 +81,7 @@ public class SqlTemplateCache {
     }
 
     public Search lookup(Optional<EmployeeQueryParser.Match> parsed, String vector, Version v) {
-        if (!config.enabled()) return new Search(null, List.of(), "DISABLED");
+        if (!config.enabled()) return Search.disabled();
         if (parsed.isEmpty()) return new Search(null, List.of(), "UNSUPPORTED_SIGNATURE");
         var match = parsed.get();
         var query = match.query();

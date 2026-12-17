@@ -175,6 +175,7 @@ class DemoIntegrationTest {
         assertThat(call("/v3/api-docs", null, 200).get("paths").size()).isGreaterThanOrEqualTo(10);
         call("/swagger-ui.html", null, 302);
         var diagnostics = call("/api/v1/diagnostics", null, 200);
+        assertThat(diagnostics.path("semanticCacheReadsEnabled").asBoolean()).isTrue();
         assertThat(diagnostics.path("redis").asBoolean()).isTrue();
         assertThat(diagnostics.path("business").asString()).startsWith("nltest_b_");
         var report = call("/api/v1/admin/schema/sync", Map.of(), 200);
@@ -227,18 +228,31 @@ class DemoIntegrationTest {
         assertThat(capped.truncated()).isTrue();
         assertThat(capped.rows()).hasSize(2);
         String original = "Show employees earning more than 1 lakh";
-        var first = ask(original, 200);
+        // Bypassing reads must still publish a reusable template after approval.
+        var first = call("/api/v1/chat/query", Map.of("userId", user, "sessionId", session,
+                "question", original, "readSemanticCache", false), 200);
+        assertCacheBypassed(first);
         assertThat(first.get("source").asString()).isEqualTo("LLM_GENERATED");
         assertThat(first.get("rowCount").asInt()).isEqualTo(2);
         var feedback = rate(first, 5);
         assertThat(feedback.toString()).contains("INDEXED", "ACTIVE");
         assertThat(rate(first, 5)).isEqualTo(feedback);
+        assertThat(db.queryForObject("select count(*) from query_embeddings where source_query_id=?",
+                Integer.class, UUID.fromString(first.get("queryId").asString()))).isOne();
+        // The same question now has a hit. Bypass it without disabling reuse for other requests.
+        var guest = call("/api/v1/chat/query/guest",
+                Map.of("question", original, "readSemanticCache", false), 200);
+        assertCacheBypassed(guest);
+        assertThat(guest.get("source").asString()).isEqualTo("LLM_GENERATED");
+        var enabled = call("/api/v1/chat/query/guest",
+                Map.of("question", original, "readSemanticCache", true), 200);
+        assertThat(enabled.get("source").asString()).isEqualTo("SEMANTIC_CACHE");
         assertThat(ask(original, 200).get("source").asString()).isEqualTo("SEMANTIC_CACHE");
         var repeat = ask("List staff earning above 2 lakh", 200);
         assertThat(repeat.get("source").asString()).isEqualTo("SEMANTIC_CACHE");
         assertThat(repeat.get("parameters").get("salary").asInt()).isEqualTo(200000);
         assertThat(repeat.get("rowCount").asInt()).isEqualTo(1);
-        verify(provider, times(1)).generate(anyString(), anyString());
+        verify(provider, times(2)).generate(anyString(), anyString());
         assertThat(rate(repeat, 5).get("templateId")).isEqualTo(feedback.get("templateId"));
         assertThat(db.queryForObject("select acceptance_count from sql_templates", Integer.class))
                 .isEqualTo(2);
@@ -314,8 +328,10 @@ class DemoIntegrationTest {
                                 "sessionId",
                                 session,
                                 "correction",
-                                "Exclude inactive employees"),
+                                "Exclude inactive employees",
+                                "readSemanticCache", false),
                         200);
+        assertCacheBypassed(refined);
         assertThat(refined.get("source").asString()).isEqualTo("FEEDBACK_CORRECTED");
         assertThat(refined.get("rowCount").asInt()).isOne();
         assertThat(semantic.lookup(parsed, vector, current).hit()).isNull();
@@ -332,6 +348,17 @@ class DemoIntegrationTest {
         assertThatThrownBy(sync::sync).isInstanceOf(ApiException.class);
         assertThat(catalog.version()).isEqualTo(current);
         assertThatThrownBy(() -> embeddingService.question("unseen")).isInstanceOf(ApiException.class);
+    }
+
+    private void assertCacheBypassed(JsonNode answer) {
+        var diagnostics = answer.get("diagnostics");
+        assertThat(diagnostics.get("cacheOutcome").asString()).isEqualTo("DISABLED");
+        assertThat(diagnostics.get("semanticSearchMs").asLong()).isZero();
+        assertThat(diagnostics.get("semanticCandidates").size()).isZero();
+        assertThat(diagnostics.get("exampleCount").asInt()).isZero();
+        assertThat(diagnostics.get("selectedChunks").size()).isPositive();
+        assertThat(diagnostics.get("llmInvoked").asBoolean()).isTrue();
+        assertThat(answer.get("templateId").isNull()).isTrue();
     }
 
     private void checkStudentRowCounts(SchemaCatalogRepository.Access policy) {
