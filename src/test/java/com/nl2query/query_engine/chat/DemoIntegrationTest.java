@@ -6,6 +6,8 @@ import static org.mockito.Mockito.*;
 import com.nl2query.query_engine.cache.*;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.*;
+import com.nl2query.query_engine.generation.LlmSqlGenerator;
+import com.nl2query.query_engine.generation.SqlPromptBuilder;
 import com.nl2query.query_engine.model.*;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.schema.SchemaSynchronizationService;
@@ -48,6 +50,7 @@ class DemoIntegrationTest {
     @Autowired SchemaCatalogRepository catalog;
     @Autowired EmbeddingService embeddingService;
     @Autowired SqlValidator validator;
+    @Autowired SqlPromptBuilder prompts;
     @Autowired QueryExecutor executor;
     @Autowired RedisSessionStore conversations;
     @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
@@ -143,8 +146,12 @@ class DemoIntegrationTest {
                                                         "name", "status", "type", "VARCHAR",
                                                         "value", "ACTIVE")));
                             if (input.get("question").asString().contains("marks")) {
-                                assertThat(input.get("schema").size()).isEqualTo(3);
-                                assertThat(input.get("joins").size()).isEqualTo(2);
+                                assertThat(input.get("schema").size()).isEqualTo(7);
+                                assertThat(input.get("joins").size()).isEqualTo(9);
+                                assertThat(input.path("primaryKeys").path("academic.marks").asString())
+                                        .isEqualTo("marks_id");
+                                assertThat(input.get("joins").toString())
+                                        .contains("academic.marks.student_id = academic.student.student_id");
                                 return success(
                                         "SELECT AVG(m.marks_obtained) AS average_marks FROM"
                                                 + " academic.marks m JOIN academic.student s ON"
@@ -171,19 +178,50 @@ class DemoIntegrationTest {
         assertThat(diagnostics.path("redis").asBoolean()).isTrue();
         assertThat(diagnostics.path("business").asString()).startsWith("nltest_b_");
         var report = call("/api/v1/admin/schema/sync", Map.of(), 200);
-        assertThat(report.get("tables").asInt()).isEqualTo(4);
-        assertThat(report.get("columns").asInt()).isEqualTo(16);
+        assertThat(report.get("tables").asInt()).isEqualTo(18);
+        assertThat(report.get("columns").asInt()).isEqualTo(77);
         assertThat(sync.sync().unchanged()).isTrue();
         assertThat(
                         db.queryForObject(
                                 "select count(*) from schema_relationship where is_approved",
                                 Integer.class))
-                .isEqualTo(2);
+                .isEqualTo(17);
         assertThat(db.queryForObject("select count(*) from schema_embeddings", Integer.class))
-                .isEqualTo(4);
+                .isEqualTo(18);
         session = call("/api/v1/sessions", Map.of("userId", user), 200).get("sessionId").asString();
         var current = catalog.version();
         var policy = catalog.access(current);
+        checkStudentRowCounts(policy);
+        var teaching = new ParameterizedQuery(
+                "SELECT t.teacher_name, c.course_name, s.student_name, m.marks_obtained"
+                        + " FROM academic.teachers t"
+                        + " JOIN academic.course_offerings o ON t.teachers_id = o.teachers_id"
+                        + " JOIN academic.courses c ON o.course_id = c.course_id"
+                        + " JOIN academic.enrollments e ON o.offering_id = e.offering_id"
+                        + " JOIN academic.student s ON e.student_id = s.student_id"
+                        + " JOIN academic.marks m ON e.enrollment_id = m.enrollment_id"
+                        + " WHERE o.academic_year = :year",
+                Map.of("year", 2026), Map.of("year", "INTEGER"));
+        assertThat(executor.execute(validator.validate(teaching, policy)).rows())
+                .containsExactly(List.of("Test Teacher", "Math", "Test A", new java.math.BigDecimal("90.00")));
+        var ordersByCity = new ParameterizedQuery(
+                "SELECT c.city, COUNT(o.order_id) AS order_count FROM sales.orders o"
+                        + " JOIN sales.customers c ON o.customer_id = c.customer_id GROUP BY c.city",
+                Map.of(), Map.of());
+        var cities = executor.execute(validator.validate(ordersByCity, policy));
+        assertThat(cities.columns()).containsExactly("city", "order_count");
+        assertThat(cities.truncated()).isTrue();
+
+        var loanCount = new ParameterizedQuery(
+                "SELECT COUNT(*) FROM library.loans l"
+                        + " JOIN library.books b ON l.book_id = b.book_id"
+                        + " JOIN library.authors a ON b.author_id = a.author_id"
+                        + " JOIN library.members m ON l.member_id = m.member_id"
+                        + " JOIN library.branches r ON l.branch_id = r.branch_id",
+                Map.of(), Map.of());
+        var loans = executor.execute(validator.validate(loanCount, policy));
+        assertThat(loans.rows().getFirst().getFirst()).isEqualTo(5000L);
+
         var all = new ParameterizedQuery("SELECT employee_id FROM hr.employee123", Map.of(), Map.of());
         var capped = executor.execute(validator.validate(all, policy));
         assertThat(capped.truncated()).isTrue();
@@ -285,6 +323,8 @@ class DemoIntegrationTest {
         conversations.activity(user, UUID.fromString(session), "delete", null);
         call(path + user, null, 404);
 
+        checkStudentQueryCorrection();
+
         // Force a cache miss and simulate a provider outage in this disposable database.
         db.update("update schema_embeddings set is_active=false");
         doThrow(ApiException.unavailable("test provider")).when(provider).embed(anyList());
@@ -292,6 +332,69 @@ class DemoIntegrationTest {
         assertThatThrownBy(sync::sync).isInstanceOf(ApiException.class);
         assertThat(catalog.version()).isEqualTo(current);
         assertThatThrownBy(() -> embeddingService.question("unseen")).isInstanceOf(ApiException.class);
+    }
+
+    private void checkStudentRowCounts(SchemaCatalogRepository.Access policy) {
+        // Execute the actual examples given to the model against the disposable database.
+        var examples = prompts.instructions().lines()
+                .filter(line -> line.startsWith("{") && line.contains("academic.student"))
+                .map(LlmSqlGenerator::parse)
+                .toList();
+        assertThat(examples).hasSize(2);
+        for (var example : examples) {
+            var result = executor.execute(validator.validate(example, policy));
+            assertThat(result.truncated()).isFalse();
+            if (example.sql().contains("INNER JOIN")) {
+                assertThat(result.rows()).containsExactlyInAnyOrder(
+                        List.of(1, "Test A"), List.of(2, "Test B"));
+            } else {
+                // Test C has two qualifying marks. Test B scored exactly 80.
+                assertThat(example.sql()).contains(" IN (SELECT");
+                assertThat(result.rows()).containsExactlyInAnyOrder(
+                        List.of(1, "Test A"), List.of(3, "Test C"));
+            }
+        }
+        var qualifying = new ParameterizedQuery(
+                "SELECT COUNT(DISTINCT student_id), COUNT(*) FROM academic.marks WHERE marks_obtained > :score",
+                Map.of("score", 80), Map.of("score", "NUMERIC"));
+        assertThat(executor.execute(validator.validate(qualifying, policy)).rows().getFirst())
+                .containsExactly(2L, 3L);
+
+        var counts = new ParameterizedQuery(
+                "SELECT s.student_id, COUNT(m.marks_id) AS mark_count FROM academic.student s"
+                        + " LEFT JOIN academic.marks m ON s.student_id = m.student_id"
+                        + " WHERE s.department_id = :dept GROUP BY s.student_id",
+                Map.of("dept", 2), Map.of("dept", "INTEGER"));
+        var result = executor.execute(validator.validate(counts, policy));
+        assertThat(result.rows()).containsExactlyInAnyOrder(List.of(3, 3L), List.of(4, 0L));
+    }
+
+    private void checkStudentQueryCorrection() throws Exception {
+        String lookup = "SELECT student_name FROM academic.student WHERE department_id IN"
+                + " (SELECT department_id FROM academic.department WHERE department_name = :dept)";
+        String invalid = success(lookup.replace(":dept", "'CS'"), List.of());
+        String valid = success(lookup, List.of(Map.of(
+                "name", "dept", "type", "VARCHAR", "value", "Computer Science")));
+        clearInvocations(provider);
+        doReturn(invalid, "{}", success(lookup, List.of()), valid)
+                .when(provider).generate(anyString(), anyString());
+        var answer = call("/api/v1/chat/query/guest",
+                Map.of("question", "List all students from CS department"), 200);
+        assertThat(answer.get("diagnostics").get("generationAttempts").asInt()).isEqualTo(4);
+        assertThat(answer.get("rows").toString()).contains("Test A", "Test B").doesNotContain("Test C");
+        verify(provider, times(4)).generate(anyString(), anyString());
+        verify(provider, times(3)).generate(contains("Hardcoded string literals"), anyString());
+
+        // A scalar lookup that returns two student IDs must be corrected to IN.
+        String multiple = "SELECT marks_id FROM academic.marks WHERE student_id ="
+                + " (SELECT student_id FROM academic.student WHERE department_id = :id)";
+        var bindings = List.of(Map.of("name", "id", "type", "INTEGER", "value", 1));
+        doReturn(success(multiple, bindings), success(multiple.replace("= (", "IN ("), bindings))
+                .when(provider).generate(anyString(), anyString());
+        var corrected = call("/api/v1/chat/query/guest",
+                Map.of("question", "List marks for students in department 1"), 200);
+        assertThat(corrected.get("diagnostics").get("retryReasons").toString()).contains("MULTIPLE_ROWS");
+        assertThat(corrected.get("rowCount").asInt()).isEqualTo(2);
     }
 
     private String success(String sql, Object parameters) {

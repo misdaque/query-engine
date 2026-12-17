@@ -1,7 +1,5 @@
 package com.nl2query.query_engine.cache;
 
-import static com.nl2query.query_engine.schema.SchemaAllowlist.EMPLOYEE;
-
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 
 import java.math.BigDecimal;
@@ -15,6 +13,8 @@ import java.util.regex.Pattern;
  */
 public final class EmployeeQueryParser {
     private EmployeeQueryParser() {}
+
+    public static final String EMPLOYEE = "hr.employee123";
 
     private static final Pattern SENTENCE =
             Pattern.compile(

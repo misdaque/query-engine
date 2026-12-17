@@ -1,38 +1,148 @@
 # Query Engine
 
-Local NL2SQL interview demo. Java 21 target, Spring Boot 4.2.0, Maven wrapper. The local profile binds to 127.0.0.1. A demo user ID groups sessions and is not authentication.
+A local Spring Boot application that translates English questions into read-only PostgreSQL queries and displays the results. It uses Ollama for embeddings and SQL generation, PostgreSQL with pgvector for retrieval, and Redis for chat sessions. The local profile binds to 127.0.0.1. User IDs group demo sessions without authentication.
 
-## Run on macOS
+**Demo access is shared.** Guests and session users can query the same readable business data, including salaries. Use an isolated synthetic database. The [production authorization plan](docs/plans/authorization/README.md) describes the future SSO, pre-model authorization, PostgreSQL roles and rollout tests. These controls are deferred.
 
-Use a JDK 21 or later. The existing PostgreSQL server must have `nl2ql` with the 13 knowledge tables, both vector(1536) columns and one ACTIVE schema and policy version each. The four approved tables are `academic.student`, `academic.department`, `academic.marks` and `hr.employee123` in `nl2sql_business`. The application performs no DDL.
 
-Start Redis if port 6379 is free. If you already have a stopped container named nl2sql-redis, run `docker start nl2sql-redis` instead.
+## Run from a fresh clone
+
+Run the commands from the repository root in Bash or Zsh. Install JDK 21 or later, PostgreSQL 15 or later with the PostgreSQL command-line tools, Redis, and Ollama. The Maven wrapper downloads Maven and dependencies on the first build.
+
+### 1. Start PostgreSQL and Redis
+
+Use an existing local PostgreSQL server with **pgvector** (with HNSW support) and **pg_trgm** available, plus Redis on port 6379. Alternatively, if ports 5432 and 6379 are free, start both services with Docker. The following commands use a persistent PostgreSQL volume and publish ports only on loopback.
 
 ```sh
-docker run --name nl2sql-redis -p 127.0.0.1:6379:6379 -d redis:7-alpine
+export NL2SQL_DB_PASSWORD="$(openssl rand -hex 24)"
+export PGPASSWORD="$NL2SQL_DB_PASSWORD"
+docker run -d --name qe-postgres -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_PASSWORD="$NL2SQL_DB_PASSWORD" \
+  -v qe-postgres-data:/var/lib/postgresql/data pgvector/pgvector:pg16
+docker run -d --name qe-redis -p 127.0.0.1:6379:6379 redis:7-alpine
 ```
 
-From the project directory in zsh, enter the provider key at the hidden prompt. For password authentication also set NL2SQL_DB_PASSWORD in the launch environment. Local trust authentication can use the empty default.
+Keep the generated password in a password manager. Use the same shell for setup and startup. On later runs use `docker start qe-postgres qe-redis` and restore the original password in both variables. Changing the environment variable alone leaves the initialized database password intact.
 
-```zsh
-export SPRING_PROFILES_ACTIVE=local
-export NL2SQL_DB_USER=postgres
-read -rs 'OPENAI_API_KEY?OpenAI API key: '
-export OPENAI_API_KEY
+For an existing password-protected server, set `NL2SQL_DB_PASSWORD` and `PGPASSWORD` to its password. The default local account is `postgres`. Set `NL2SQL_DB_USER` to use another account with permission to create databases and install both extensions.
+
+### 2. Initialize the databases
+
+Once PostgreSQL accepts connections, run this command with `psql` installed on the host.
+
+```sh
+psql -X -h localhost -p 5432 -U "${NL2SQL_DB_USER:-postgres}" -d postgres -f db/setup.sql
+```
+
+If using the Docker setup without a local PostgreSQL client, use these commands instead.
+
+```sh
+docker cp db qe-postgres:/tmp/
+docker exec qe-postgres psql -X -U postgres -d postgres -f /tmp/db/setup.sql
+```
+
+| Database | Contents |
+| --- | --- |
+| `nl2ql` | [13 knowledge tables](db/knowledge.sql), active schema and policy versions, two 1,536-dimensional vector columns, indexes and constraints |
+| `nl2sql_business` | 18 tables across [academic and HR](db/business.sql), including [teaching and enrollments](db/teaching-schema.sql), [sales](db/sales.sql) and [library](db/library.sql) with synthetic sample rows |
+
+[setup.sql](db/setup.sql) uses psql commands. Run it outside a transaction. Each database initializes in its own transaction. Reruns check for required tables and skip existing installations, preserving data and history. This bootstrap script does not migrate older schemas. For a conflicting or incomplete installation, choose fresh database names with `-v knowledge_db=qe_knowledge -v business_db=qe_business` before `-f` and set both JDBC URLs below to match.
+
+### Academic courses, teachers and enrollments
+
+Fresh installations load [teaching-data.sql](db/teaching-data.sql) automatically. The standard dataset includes 55 departments, 205 students, 507 marks, 110 teacher profiles, 110 courses, 110 offerings, 410 enrollments and 56 employees. The optional [HR history](db/hr.sql) adds four tables that discovery includes automatically on the next manual sync.
+
+**For older installations only**, run the following from the repository root. The first command tops up the base student and employee samples. The second command upgrades the old teacher table in a transaction. **It deletes the UUID-only teacher rows** before creating teacher profiles. It refuses to clear a referenced or unexpected legacy table and skips the upgrade once the profiles and course tables exist.
+
+```sh
+psql -X -h localhost -U "${NL2SQL_DB_USER:-postgres}" -d nl2sql_business --single-transaction -f db/expand-sample-data.sql
+psql -X -h localhost -U "${NL2SQL_DB_USER:-postgres}" -d nl2sql_business -f db/upgrade-academic.sql
+```
+
+The scripts issue SQL only. Rebuild the application after upgrading. When ready, run the manual schema sync in step 4 to index the new tables and relationships.
+
+Each teacher belongs to a department. A course offering identifies the teacher, course, year, semester and room. Enrollments link students to specific offerings. Use `enrollment_id` to connect a mark to the correct teacher and course. The 307 original marks have no known offering and retain a null `enrollment_id`. Joining marks by student alone can repeat a score across courses.
+
+Try these questions after the manual sync.
+
+| Question | Expected result on the standard sample |
+| --- | --- |
+| Which teachers teach Computer Science courses in 2026? | Aditi Bhat and Kunal Bhat |
+| How many students are enrolled in Machine Learning in 2026? | 20 |
+| Show student names and marks for Natural Language Processing in 2026. | 20 scores |
+| How many students are in the Cybersecurity department? | 20 |
+
+### Add sales and library to an existing demo
+
+Fresh installs include these schemas automatically. For an existing HR and academic database, run the following command from the repository root.
+
+```sh
+psql -X -h localhost -U "${NL2SQL_DB_USER:-postgres}" -d nl2sql_business --single-transaction -f db/add-domains.sql
+```
+
+The script creates missing schemas, skips existing schemas and checks the ten table names. Rebuild and restart the application, then run schema sync as shown below. The new schema version requires fresh approvals for SQL template reuse.
+
+| Domain | Relationships | Example question |
+| --- | --- | --- |
+| Sales | Customers place orders. Order items reference orders and products. Products belong to categories. | Count orders by status |
+| Library | Loans reference members, branches and books. Books reference authors. | Count books by genre |
+
+Sales prices are in INR. Each order has three line items, so count orders directly when measuring order volume. The two schemas have independent foreign keys.
+
+### 3. Prepare Ollama and start the application
+
+Start the Ollama desktop app or run `ollama serve` in another terminal. Then run the following commands.
+
+```sh
+ollama pull qwen3-embedding:4b
+ollama pull qwen2.5-coder:7b
 ./mvnw clean verify
-java -jar target/query-engine-0.0.1-SNAPSHOT.jar
+java -jar target/query-engine-0.0.1-SNAPSHOT.jar --spring.profiles.active=local
 ```
 
-Open [Swagger UI](http://127.0.0.1:8080/swagger-ui.html) or [OpenAPI](http://127.0.0.1:8080/v3/api-docs). All demo routes have prefix `/api/v1`. Configuration lives in [application.yml](src/main/resources/application.yml).
+### 4. Index the schema and run a first query
+
+From a second terminal, run the following requests after Spring Boot starts.
+
+```sh
+curl -fsS http://localhost:8080/api/v1/diagnostics
+curl -fsS -X POST http://localhost:8080/api/v1/admin/schema/sync
+curl -fsS -H 'Content-Type: application/json' \
+  -d '{"question":"Show employees earning more than 1 lakh"}' \
+  http://localhost:8080/api/v1/chat/query/guest
+```
+
+On a fresh installation the sample query should return **39 employees**. Repeat schema sync after changing table definitions, relationships, comments, vocabulary or the embedding model. Inserting business rows alone needs no sync.
+
+### Dynamic business catalog
+
+On manual sync, the engine reads PostgreSQL metadata in bulk from the configured business datasource. It reads no business rows during discovery. New tables need no Java registration. PostgreSQL schema usage and column SELECT privileges of the configured login determine what the demo can discover. Every caller shares that scope. The knowledge and business databases must remain separate.
+
+| Sample installation | Tables and table chunks | Columns | Single-column foreign keys |
+| --- | ---: | ---: | ---: |
+| Standard setup | 18 | 77 | 17 |
+| Standard setup plus HR history | 22 | 97 | 21 |
+
+Counts depend on your database. Discovery includes ordinary and partitioned business tables, including those in public. It skips PostgreSQL system namespaces, temporary and extension-owned tables, and identifiers outside the supported lowercase identifier grammar. Views, quoted mixed-case names, composite joins and self-joins are outside the current SQL grammar. Tables without a primary key remain queryable. Composite keys are never reduced to a single join condition. The validator requires an actual foreign key, including the exact column on each side when their names differ.
+
+[Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Employee template matching and the student percentage formula remain specialized demo features. The general discovery path works without those tables.
+
+Restart after installing this code, then run the manual sync once. The old catalog stays active until a new version is published. A changed chunk format may require a one-time refresh. Subsequent syncs reuse matching chunk hashes and submit changed chunks in batches of up to 32. New versions prevent old templates from being reused automatically. Current catalog flags still filter non-queryable and sensitive fields on reads. Manual flags are version-specific and are insufficient for production access control.
+
+Open the [chat UI](http://localhost:8080/index.html), [Swagger UI](http://localhost:8080/swagger-ui.html) or [OpenAPI specification](http://localhost:8080/v3/api-docs). API paths below use the `/api/v1` prefix.
+
+### Local configuration
+
+See [application.yml](src/main/resources/application.yml) for the defaults.
 
 | Environment variable | Default or purpose |
 | --- | --- |
-| NL2SQL_KNOWLEDGE_URL, NL2SQL_BUSINESS_URL | JDBC URLs on localhost port 5432 for the databases above |
+| NL2SQL_KNOWLEDGE_URL | jdbc:postgresql://localhost:5432/nl2ql |
+| NL2SQL_BUSINESS_URL | jdbc:postgresql://localhost:5432/nl2sql_business |
+| NL2SQL_DB_USER, NL2SQL_DB_PASSWORD | Knowledge database login, default user postgres |
 | NL2SQL_BUSINESS_USER, NL2SQL_BUSINESS_PASSWORD | Fall back to the knowledge login. Prefer a dedicated reader. |
 | NL2SQL_REDIS_HOST, NL2SQL_REDIS_PORT | localhost, 6379 |
-| NL2SQL_PROVIDER_URL | https://api.openai.com/v1 |
-| NL2SQL_LLM_MODEL | gpt-4.1-mini, JSON mode via Chat Completions |
-| NL2SQL_EMBEDDING_MODEL, NL2SQL_EMBEDDING_DIM, NL2SQL_EMBEDDING_VERSION | text-embedding-3-small, 1536, v1. Resync on model or version changes. |
+| NL2SQL_PROVIDER_URL | http://localhost:11434/v1 |
 
 The provider receives approved schema metadata, questions, parameterized example SQL and explicit refinement context. The server returns business rows directly to the caller. History and Redis contain no result rows. Schema sync and generation use real provider requests and may incur charges.
 
@@ -51,7 +161,7 @@ For a standalone question after schema sync, POST `/api/v1/chat/query/guest` wit
 It records each execution under `guest` with a fresh audit UUID. Use `userId=guest`
 for query history or feedback with the returned query ID.
 
-1. GET `/diagnostics`. Check the databases, Redis and provider configuration. The key indicator checks configuration only. POST `/admin/schema/sync` without a body. Expect four tables, 16 columns and four table chunks. GET `/admin/schema/status` shows counts. An unchanged repeat is a no-op.
+1. GET `/diagnostics`. Check the databases, Redis and provider configuration. The key indicator checks configuration only. POST `/admin/schema/sync` without a body. Check the expected counts for your installation in the dynamic catalog section. GET `/admin/schema/status` shows counts. An unchanged repeat is a no-op.
 2. POST `/sessions` with `{"userId":"demo-user"}`. Paste the returned UUID into POST `/chat/query` with `{"userId":"demo-user","sessionId":"<UUID>","question":"Show employees earning more than 1 lakh"}`. Check SQL, 100000 salary, rows, source, retrieval diagnostics and timings.
 3. POST `/queries/{queryId}/feedback` with `{"userId":"demo-user","rating":5}`. GET the same path with `?userId=demo-user` to check INDEXED and ACTIVE. Ratings are immutable per execution. Repeating an identical rating retries a failed task up to its attempt limit.
 4. Repeat the question. Try **List staff earning above 2 lakh**. Reuse requires cosine similarity strictly above 0.90 and matching operation, filters, operator, SQL, parameter types and versions. Look for SEMANTIC_CACHE, 200000 and llmInvoked=false. A lower score triggers fresh generation. Exact lookup is disabled by default. Enable with `--nl2sql.semantic-cache.exact-enabled=true` or disable both with `--nl2sql.semantic-cache.enabled=false`.
@@ -63,53 +173,27 @@ Errors include code, message and a query ID when available. Check 400 for reques
 
 ## Verify
 
-`./mvnw test` runs unit, module, local HTTP adapter and Spring context tests without provider credentials. The optional integration test requires a fresh disposable pair of databases and a running test Redis. It uses synthetic fixtures and controlled model responses. Run from the project root with PostgreSQL CLI access to localhost and the same database account used by the app. The following subshell creates fresh databases with schema-only copies, then removes its own test databases on exit.
-
-```sh
-(
-  set -eu
-  export PGHOST=localhost PGPORT=5432 PGUSER=postgres
-  export NLTEST_SUFFIX=$(openssl rand -hex 5)
-  knowledge="nltest_k_$NLTEST_SUFFIX"
-  business="nltest_b_$NLTEST_SUFFIX"
-  createdb "$knowledge"
-  trap 'dropdb "$knowledge"' EXIT
-  createdb "$business"
-  trap 'dropdb "$business" && dropdb "$knowledge"' EXIT
-  pg_dump -s -O -x nl2ql | psql -X -v ON_ERROR_STOP=1 -d "$knowledge"
-  pg_dump -s -O -x -n academic -n hr nl2sql_business | psql -X -v ON_ERROR_STOP=1 -d "$business"
-  psql -X -v ON_ERROR_STOP=1 -d "$knowledge" -f src/test/resources/demo-knowledge.sql
-  psql -X -v ON_ERROR_STOP=1 -d "$business" -f src/test/resources/demo-business.sql
-  ./mvnw clean verify
-)
-```
+Run `./mvnw test` for the default suite. Run `./db/verify.sh` for the full suite with PostgreSQL and Redis running locally. The script requires Bash, OpenSSL, psql, createdb and dropdb. It creates two temporary databases on localhost:5432 using the same DDL and isolated test fixtures, runs Maven with a mock model provider and removes only its own databases on exit. Use the same database credentials as in step 1.
 
 ## Design and limits
 
 ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, joins, metrics and up to three revalidated example SQL strings. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
 
-Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, ordering and the specific percentage expression. CTEs, arbitrary expressions and subqueries are rejected. Automatic reuse covers only the employee grammar. Stored Bangalore is the demo spelling for Bengaluru.
+Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, ordering and the specific percentage expression. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected. Automatic reuse covers only the employee grammar. Stored Bangalore is the demo spelling for Bengaluru.
+
+On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+
+### Choosing joins and subqueries
+
+The model receives the permitted primary keys and approved relationships. Each equality lists the child foreign key on the left and the parent key on the right. The prompt asks the model to decide what each row represents before choosing a query. PostgreSQL chooses the execution plan.
+
+| Business request | Preferred SQL | Why |
+| --- | --- | --- |
+| List students in the CS department | `INNER JOIN` from student to department | Each student has a single department. |
+| List students with any score above 80 | `student_id IN (SELECT student_id FROM academic.marks WHERE marks_obtained > :score)` | Multiple qualifying marks still yield one row per student. |
+| Count customers with delivered orders | `COUNT(DISTINCT customer_id)` on orders filtered by status | Avoids reading the customers table when no customer attributes are needed. |
+| Count marks for every student, including zero | `LEFT JOIN` and `COUNT(m.marks_id)` grouped by student ID | Unmatched students remain visible with a zero count. |
+
+The validator permits `DISTINCT` only inside `COUNT` on a single approved primary or foreign key. These query choices are guidance for the model. Validation checks the supported SQL grammar and permissions. It cannot establish that every valid query matches the user's intent.
 
 This is a local proof of concept. Production work includes authentication, authorization, least-privilege deployment, background task recovery, full-text ranking, broader query semantics, cost estimates, distributed load testing and model quality evaluation. The 1,000 QPS goal is unmeasured.
-
-
-## Setup Ollama locally
-
-```
-Step 1 — Install Ollama
-brew install ollama
-
-
-Step 2 — Start Ollama
-brew services start ollama
-
-Step 3 — Download the embedding model
-ollama pull qwen3-embedding:4b
-
-Step 4 — Download the SQL generation model
-ollama pull qwen2.5-coder:7b
-
-
-Step 5 — Verify installation
-ollama list
-```

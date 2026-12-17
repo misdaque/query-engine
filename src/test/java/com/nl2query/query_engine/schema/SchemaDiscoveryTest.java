@@ -1,0 +1,145 @@
+package com.nl2query.query_engine.schema;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+import com.nl2query.query_engine.audit.QueryAuditService;
+import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.config.QueryEngineProperties;
+import com.nl2query.query_engine.execution.ParameterizedQuery;
+import com.nl2query.query_engine.execution.SqlValidator;
+import com.nl2query.query_engine.model.EmbeddingService;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.*;
+
+/** Uses only the disposable databases from db/verify.sh. No model client is created. */
+@EnabledIfEnvironmentVariable(named = "NLTEST_SUFFIX", matches = "[a-z0-9]{6,16}")
+class SchemaDiscoveryTest {
+    private SingleConnectionDataSource testPool(String prefix) {
+        var env = System.getenv();
+        return new SingleConnectionDataSource(
+                "jdbc:postgresql://localhost:5432/nltest_" + prefix + "_" + env.get("NLTEST_SUFFIX"),
+                env.getOrDefault("PGUSER", "postgres"), env.getOrDefault("PGPASSWORD", ""), true);
+    }
+
+    @Test
+    void discoversAThousandTablesWithoutRegistrationOrModelCalls() throws Exception {
+        try (var business = testPool("b")) {
+            business.getConnection().setAutoCommit(false);
+            var ddl = new JdbcTemplate(business);
+            try {
+                ddl.execute("CREATE SCHEMA scale_test");
+                ddl.execute("""
+                        DO $$
+                        BEGIN
+                            FOR n IN 1..1000 LOOP
+                                EXECUTE format('CREATE TABLE scale_test.entry_%s (id bigint, label text)', n);
+                            END LOOP;
+                        END $$
+                        """);
+                var snapshot = new SchemaIngestionService(business).extract();
+                assertThat(snapshot.chunks().stream()
+                        .filter(chunk -> chunk.table().startsWith("scale_test."))).hasSize(1000);
+            } finally {
+                business.getConnection().rollback();
+            }
+        }
+    }
+
+    @Test
+    void catalogTracksChangesWithoutJavaRegistration() throws Exception {
+        try (var business = testPool("b"); var knowledge = testPool("k")) {
+            business.getConnection().setAutoCommit(false);
+            var ddl = new JdbcTemplate(business);
+            var discovery = new SchemaIngestionService(business);
+            var db = new JdbcTemplate(knowledge);
+            var tx = new JdbcTransactionManager(knowledge);
+            var config = mock(QueryEngineProperties.class);
+            when(config.provider()).thenReturn(new QueryEngineProperties.Provider(
+                    "", "", "fixture", "v1", 1536, "unused", null));
+            when(config.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000));
+            var retrieval = new QueryContextRetriever(
+                    db, config, new SqlValidator(), mock(QueryAuditService.class));
+            var catalog = new SchemaCatalogRepository(db, config);
+            var vectors = mock(EmbeddingService.class);
+            String fixture = "[1" + ",0".repeat(1535) + "]";
+            when(vectors.batch(anyList())).thenAnswer(invocation -> {
+                List<String> texts = invocation.getArgument(0);
+                assertThat(texts).hasSizeLessThanOrEqualTo(32);
+                return Collections.nCopies(texts.size(), fixture);
+            });
+            var sync = new SchemaSynchronizationService(db, tx, discovery, vectors, config, new JsonMapper());
+            try {
+                ddl.execute("CREATE SCHEMA billing");
+                ddl.execute("CREATE TABLE billing.buyers (name text, id bigint PRIMARY KEY)");
+                ddl.execute("CREATE TABLE billing.invoices (buyer_id bigint REFERENCES billing.buyers(id), total numeric)");
+                ddl.execute("CREATE TABLE public.receipts (payer bigint REFERENCES billing.buyers(id))");
+                ddl.execute("CREATE TABLE billing.pairs (a int, b int, PRIMARY KEY(a,b))");
+                ddl.execute("CREATE TABLE billing.details (a int, b int, FOREIGN KEY(a,b) REFERENCES billing.pairs)");
+                ddl.execute("COMMENT ON COLUMN billing.invoices.total IS 'Invoice amount'");
+                ddl.execute("CREATE TEMP TABLE invisible (id integer)");
+                ddl.execute("INSERT INTO billing.buyers VALUES ('private row value', 1)");
+                var snapshot = discovery.extract();
+                assertThat(snapshot.toString()).contains("Invoice amount", "staff members")
+                        .doesNotContain("private row value", "invisible", "pg_catalog.", "information_schema.");
+                assertThat(snapshot).isEqualTo(discovery.extract());
+
+                // Roll back the publication even if this test shares the DB with the API suite.
+                new TransactionTemplate(tx).executeWithoutResult(status -> {
+                    status.setRollbackOnly();
+                    var report = sync.sync();
+                    assertThat(sync.sync().unchanged()).isTrue();
+                    var original = catalog.access(catalog.version());
+                    assertThat(original.primaryKey("billing.buyers")).contains("id");
+                    assertThat(original.primaryKey("billing.invoices")).isEmpty();
+                    assertThat(original.primaryKey("billing.pairs")).isEmpty();
+                    assertThat(original.joins()).noneMatch(link -> link.source().equals("billing.details"));
+                    assertThat(original.joins()).contains(
+                            new SchemaLink("billing.invoices", "billing.buyers", "buyer_id", "id"));
+                    assertThat(original.percentage()).isTrue();
+                    assertThat(retrieval.retrieve("Show invoices and receipts", fixture, original)
+                            .access().columns()).containsOnlyKeys("billing.buyers", "billing.invoices", "public.receipts");
+                    assertThat(retrieval.retrieve("Count staff members", fixture, original)
+                            .access().columns()).containsKey("hr.employee123");
+                    assertThatThrownBy(() -> retrieval.retrieve("Show students and invoices", fixture, original))
+                            .isInstanceOfSatisfying(ApiException.class,
+                                    e -> assertThat(e.code).isEqualTo("CLARIFICATION_REQUIRED"));
+                    var query = new ParameterizedQuery(
+                            "SELECT b.name FROM billing.buyers b JOIN billing.invoices i ON i.buyer_id = b.id",
+                            Map.of(), Map.of());
+                    assertThat(new SqlValidator().validate(query, original)).isNotNull();
+
+                    clearInvocations(vectors);
+                    ddl.execute("ALTER TABLE billing.buyers RENAME COLUMN name TO display_name");
+                    ddl.execute("ALTER TABLE billing.buyers ADD COLUMN city text");
+                    assertThat(sync.sync().schemaVersion()).isGreaterThan(report.schemaVersion());
+                    verify(vectors).batch(argThat(batch -> batch.size() == 1));
+                    var changed = catalog.access(catalog.version());
+                    assertThat(changed.columns().get("billing.buyers"))
+                            .containsKeys("display_name", "city").doesNotContainKey("name");
+                    assertThatThrownBy(() -> new SqlValidator().validate(query, changed))
+                            .isInstanceOf(ApiException.class);
+                    ddl.execute("DROP TABLE billing.invoices");
+                    ddl.execute("ALTER TABLE academic.marks DROP COLUMN marks_obtained");
+                    sync.sync();
+                    var last = catalog.access(catalog.version());
+                    assertThat(last.columns()).doesNotContainKey("billing.invoices");
+                    assertThat(last.joins()).noneMatch(link -> link.source().equals("billing.invoices"));
+                    assertThat(last.percentage()).isFalse();
+                });
+            } finally {
+                business.getConnection().rollback();
+            }
+        }
+    }
+}

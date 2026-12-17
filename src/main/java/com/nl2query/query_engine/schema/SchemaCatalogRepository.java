@@ -1,7 +1,5 @@
 package com.nl2query.query_engine.schema;
 
-import static com.nl2query.query_engine.schema.SchemaAllowlist.*;
-
 import com.nl2query.query_engine.config.QueryEngineProperties;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -11,9 +9,8 @@ import org.springframework.stereotype.Repository;
 import java.util.*;
 
 /**
- * Reads active schema and policy versions from the knowledge database. It intersects approved
- * catalog entries with the demo allowlist to determine which columns, joins, and metrics a query
- * may use.
+ * Reads active schema and policy versions from the knowledge database. The versioned catalog
+ * supplies all queryable fields, primary keys, approved joins and supported metrics.
  */
 @Repository
 public class SchemaCatalogRepository {
@@ -38,8 +35,13 @@ public class SchemaCatalogRepository {
     public record Access(
             Version version,
             Map<String, Map<String, String>> columns,
-            List<Link> joins,
+            List<SchemaLink> joins,
+            Map<String, String> primaryKeys,
             boolean percentage) {
+        public Optional<String> primaryKey(String table) {
+            return Optional.ofNullable(primaryKeys.get(table));
+        }
+
         public Access restrict(Set<String> tables) {
             var selected = new TreeMap<>(columns);
             selected.keySet().retainAll(tables);
@@ -50,7 +52,10 @@ public class SchemaCatalogRepository {
                                             selected.containsKey(l.source())
                                                     && selected.containsKey(l.target()))
                             .toList();
-            return new Access(version, selected, links, percentage && selected.containsKey(MARKS));
+            var keys = new TreeMap<>(primaryKeys);
+            keys.keySet().retainAll(selected.keySet());
+            return new Access(version, selected, links, keys,
+                    percentage && selected.containsKey(StudentPercentage.TABLE));
         }
     }
 
@@ -65,20 +70,24 @@ public class SchemaCatalogRepository {
 
     public Access access(Version v) {
         var columns = new TreeMap<String, Map<String, String>>();
+        var keys = new TreeMap<String, String>();
         db.query(
                 """
-                select schema_name||'.'||physical_name,c.column_name,c.data_type
+                select schema_name||'.'||physical_name,c.column_name,c.data_type,
+                       c.is_primary_key AND NOT EXISTS (
+                           SELECT FROM column_catalog other WHERE other.table_id = c.table_id
+                             AND other.is_primary_key AND other.column_id <> c.column_id
+                       ) AS single_pk
                 from schema_catalog t join column_catalog c using(table_id)
                 where t.schema_version=? and t.is_queryable and c.is_queryable and not c.is_sensitive
                 """,
                 rs -> {
                     String table = rs.getString(1), col = rs.getString(2);
-                    if (TABLES.containsKey(table) && TABLES.get(table).columns().contains(col))
-                        columns.computeIfAbsent(table, key -> new TreeMap<>())
-                                .put(col, rs.getString(3));
+                    columns.computeIfAbsent(table, key -> new TreeMap<>()).put(col, rs.getString(3));
+                    if (rs.getBoolean("single_pk")) keys.put(table, col);
                 },
                 v.schema());
-        var links = new ArrayList<Link>();
+        var links = new ArrayList<SchemaLink>();
         db.query(
                 """
                 select s.schema_name||'.'||s.physical_name,t.schema_name||'.'||t.physical_name,
@@ -86,28 +95,26 @@ public class SchemaCatalogRepository {
                 from schema_relationship r join schema_catalog s on s.table_id=r.source_table_id
                 join schema_catalog t on t.table_id=r.target_table_id
                 where r.is_approved and s.schema_version=? and t.schema_version=? and jsonb_array_length(join_columns)=1
+                order by 1, 2, 3, 4
                 """,
                 rs -> {
-                    var l = new Link(rs.getString(1), rs.getString(2), rs.getString(3));
-                    if (LINKS.contains(l)
-                            && l.key().equals(rs.getString(4))
-                            && columns.getOrDefault(l.source(), Map.of()).containsKey(l.key())
-                            && columns.getOrDefault(l.target(), Map.of()).containsKey(l.key()))
-                        links.add(l);
+                    var link = new SchemaLink(rs.getString(1), rs.getString(2),
+                            rs.getString(3), rs.getString(4));
+                    if (columns.getOrDefault(link.source(), Map.of()).containsKey(link.sourceColumn())
+                            && columns.getOrDefault(link.target(), Map.of()).containsKey(link.targetColumn())
+                            && !link.source().equals(link.target())) links.add(link);
                 },
                 v.schema(),
                 v.schema());
         boolean metric =
-                columns.getOrDefault(MARKS, Map.of())
-                                .keySet()
-                                .containsAll(List.of("marks_obtained", "max_marks"))
+                StudentPercentage.supported(columns.getOrDefault(StudentPercentage.TABLE, Map.of()))
                         && db.queryForObject(
                                 "select exists(select 1 from business_metric where schema_version=?"
                                     + " and metric_name='student_percentage' and is_approved and"
                                     + " sql_expression=?)",
                                 Boolean.class,
                                 v.schema(),
-                                PERCENTAGE);
-        return new Access(v, columns, links, metric);
+                                StudentPercentage.EXPRESSION);
+        return new Access(v, columns, links, keys, metric);
     }
 }

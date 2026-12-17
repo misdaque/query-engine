@@ -1,13 +1,11 @@
 package com.nl2query.query_engine.retrieval;
 
-import static com.nl2query.query_engine.schema.SchemaAllowlist.*;
-
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.SqlValidator;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
-import com.nl2query.query_engine.schema.SchemaAllowlist.Link;
+import com.nl2query.query_engine.schema.SchemaLink;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -45,32 +43,36 @@ public class QueryContextRetriever {
     public record Context(Access access, List<UUID> chunks, List<String> examples) {}
 
     /**
-     * Identifies a retrieved table chunk and records whether the question contained a verified
-     * alias.
+     * Carries verified aliases found in the question alongside each candidate table.
      */
-    private record Chunk(String table, UUID id, boolean exact) {}
+    private record Chunk(String table, UUID id, List<String> aliases, String domain) {}
 
     public Context retrieve(String question, String vector, Access access) {
         var v = access.version();
+        String words = " " + question.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]+", " ") + " ";
         var chunks =
                 db
                         .query(
                                 """
                                 select t.schema_name||'.'||t.physical_name,e.chunk_id,
-                                exists(select 1 from schema_alias a where a.table_id=t.table_id and a.is_verified
-                                  and a.alias_type='TABLE' and strpos(' '||regexp_replace(lower(?),'[^a-z0-9_]+',' ','g')||' ',
-                                  ' '||lower(a.alias_name)||' ')>0) as exact
+                                       matches.names,coalesce(t.business_domain,t.schema_name)
                                 from schema_embeddings e join schema_catalog t using(table_id)
+                                cross join lateral (
+                                    select array_agg(lower(a.alias_name)) as names
+                                    from schema_alias a where a.table_id=t.table_id and a.is_verified
+                                      and a.alias_type='TABLE' and strpos(?, ' '||lower(a.alias_name)||' ')>0
+                                ) matches
                                 where e.is_active and t.is_queryable and e.schema_version=? and t.schema_version=?
                                   and e.embedding_model_version=? and e.chunk_type='TABLE'
-                                order by exact desc,e.embedding <=> cast(? as vector) limit ?
+                                order by (matches.names is not null) desc,e.embedding <=> cast(? as vector) limit ?
                                 """,
-                                (rs, i) ->
-                                        new Chunk(
-                                                rs.getString(1),
-                                                rs.getObject(2, UUID.class),
-                                                rs.getBoolean(3)),
-                                question,
+                                (rs, i) -> {
+                                    var names = rs.getArray(3);
+                                    return new Chunk(rs.getString(1), rs.getObject(2, UUID.class),
+                                            names == null ? List.of() : List.of((String[]) names.getArray()),
+                                            rs.getString(4));
+                                },
+                                words,
                                 v.schema(),
                                 v.schema(),
                                 v.model(),
@@ -80,23 +82,24 @@ public class QueryContextRetriever {
                         .filter(c -> access.columns().containsKey(c.table()))
                         .toList();
         if (chunks.isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
-        Set<String> selected = new HashSet<>();
-        for (var c : chunks) if (c.exact()) selected.add(c.table());
+        var matches = matchTables(words, chunks);
+        var selected = new HashSet<>(matches);
         if (selected.isEmpty()) selected.add(chunks.getFirst().table());
-        if (selected.size() > 1 && selected.contains(EMPLOYEE))
-            throw new ApiException(
-                    422, "CLARIFICATION_REQUIRED", "Which business domain should be queried?");
-        // Two hops cover the department -> student -> marks path.
+        // Keep independent domains separate, but allow explicit foreign keys across schemas.
         for (int hop = 0; hop < 2; hop++) {
             var prior = Set.copyOf(selected);
-            for (Link l : access.joins())
+            for (SchemaLink l : access.joins())
                 if (prior.contains(l.source()) || prior.contains(l.target())) {
                     selected.add(l.source());
                     selected.add(l.target());
                 }
         }
-        var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
         var scoped = access.restrict(selected);
+        if (chunks.stream().filter(c -> matches.contains(c.table())).map(Chunk::domain).distinct().count() > 1
+                && !connected(matches, scoped.joins()))
+            throw new ApiException(
+                    422, "CLARIFICATION_REQUIRED", "Which business domain should be queried?");
+        var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
         var candidates =
                 db.queryForList(
                         """
@@ -125,5 +128,39 @@ public class QueryContextRetriever {
             }
         }
         return new Context(scoped, ids, List.copyOf(examples));
+    }
+
+    // Match "staff members" before "members". An independent mention of the shorter
+    // phrase or multiple tables sharing one alias can still require clarification.
+    private Set<String> matchTables(String words, List<Chunk> chunks) {
+        var aliases = chunks.stream().flatMap(c -> c.aliases().stream()).distinct()
+                .sorted(Comparator.comparingInt(String::length).reversed().thenComparing(String::compareTo))
+                .toList();
+        var matched = new HashSet<String>();
+        for (String alias : aliases) {
+            String phrase = " " + alias + " ";
+            if (words.contains(phrase)) {
+                matched.add(alias);
+                words = words.replace(phrase, " | ");
+            }
+        }
+        var tables = new HashSet<String>();
+        for (var chunk : chunks)
+            if (!Collections.disjoint(chunk.aliases(), matched)) tables.add(chunk.table());
+        return tables;
+    }
+
+    private boolean connected(Set<String> matches, List<SchemaLink> links) {
+        Set<String> reached = new HashSet<>();
+        reached.add(matches.iterator().next());
+        int previous;
+        do {
+            previous = reached.size();
+            for (var link : links) {
+                if (reached.contains(link.source())) reached.add(link.target());
+                if (reached.contains(link.target())) reached.add(link.source());
+            }
+        } while (reached.size() != previous);
+        return reached.containsAll(matches);
     }
 }

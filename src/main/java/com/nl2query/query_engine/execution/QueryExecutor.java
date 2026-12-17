@@ -78,9 +78,17 @@ public class QueryExecutor {
                     || e.getMostSpecificCause() instanceof java.sql.SQLException sql
                             && "57014".equals(sql.getSQLState()))
                 throw new ApiException(504, "TIMEOUT", "Query exceeded its time limit.");
+            if (e.getMostSpecificCause() instanceof java.sql.SQLException sql
+                    && "21000".equals(sql.getSQLState()))
+                throw invalidQuery(SqlCandidateException.Reason.MULTIPLE_ROWS);
             if (e instanceof org.springframework.jdbc.BadSqlGrammarException)
-                throw new ApiException(422, "INVALID_QUERY", "Unsupported query expression.");
+                throw invalidQuery(SqlCandidateException.Reason.DATABASE);
             throw ApiException.unavailable("Business execution");
         }
+    }
+
+    private SqlCandidateException invalidQuery(SqlCandidateException.Reason reason) {
+        return new SqlCandidateException(
+                reason, new ApiException(422, "INVALID_QUERY", "Unsupported query expression."));
     }
 }
