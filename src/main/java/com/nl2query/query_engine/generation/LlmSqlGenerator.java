@@ -2,6 +2,8 @@ package com.nl2query.query_engine.generation;
 
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
+import com.nl2query.query_engine.execution.SqlCandidateException;
+import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.model.SqlGenerationProvider;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 
@@ -14,8 +16,8 @@ import java.util.*;
 
 /**
  * Sends the assembled prompt to the configured model and parses its JSON response into a typed
- * query, clarification, or rejection. It retries malformed output once and checks supported
- * employee queries against their canonical form.
+ * query, clarification, or rejection. Each call produces one candidate using any prior validation feedback.
+ * Supported employee queries must match their canonical form.
  */
 @Service
 public class LlmSqlGenerator implements SqlGenerator {
@@ -35,29 +37,36 @@ public class LlmSqlGenerator implements SqlGenerator {
     }
 
     public ParameterizedQuery generate(
-            String question, Context context, ParameterizedQuery expected, SqlPromptBuilder.Correction correction) {
+            String question,
+            Context context,
+            ParameterizedQuery expected,
+            SqlPromptBuilder.Correction correction,
+            Set<Reason> feedback) {
         String input = prompts.input(question, context, expected, correction);
-        for (int attempt = 0; attempt < 2; attempt++) {
-            String instructions = prompts.instructions();
-            if (attempt > 0)
-                instructions +=
-                        "\n"
-                            + "Correct the response format. Include exactly status, sql, parameters"
-                            + " and clarification with the required JSON types.";
-            String response = provider.generate(instructions, input);
-            try {
-                var query = parse(response);
-                if (expected != null && !expected.equals(query)) throw ApiException.rejected();
-                return query;
-            } catch (ApiException p) {
-                if (!p.code.equals("INVALID_MODEL_OUTPUT") || attempt == 1) throw p;
-            }
+        String instructions = prompts.instructions();
+        if (!feedback.isEmpty()) {
+            var reasons = new StringJoiner("\n- ", "- ", "");
+            feedback.forEach(reason -> reasons.add(reason.guidance));
+            instructions += """
+
+                    The previously generated SQL failed validation.
+                    Reasons:
+                    %s
+                    Regenerate the query using named parameters and approved relationships.
+                    Preserve the original user intent and any requested refinement.
+                    Return only the required JSON object.
+                    """.formatted(reasons);
         }
-        throw invalid();
+        var query = parse(provider.generate(instructions, input));
+        if (expected != null && !expected.equals(query))
+            throw new SqlCandidateException(Reason.CANONICAL);
+        return query;
     }
 
-    private static ApiException invalid() {
-        return new ApiException(503, "INVALID_MODEL_OUTPUT", "Invalid structured generation response.");
+    private static SqlCandidateException invalid() {
+        return new SqlCandidateException(
+                Reason.FORMAT,
+                new ApiException(503, "INVALID_MODEL_OUTPUT", "Invalid structured generation response."));
     }
 
     public static ParameterizedQuery parse(String raw) {
@@ -86,10 +95,15 @@ public class LlmSqlGenerator implements SqlGenerator {
                         || !p.get("name").isString()
                         || !p.get("type").isString()) throw invalid();
                 String name = p.get("name").asString();
-                if (types.put(name, p.get("type").asString()) != null) throw invalid();
+                String type = p.get("type").asString().toUpperCase(Locale.ROOT);
+                if (types.put(name, type) != null) throw invalid();
                 values.put(name, MAPPER.treeToValue(p.get("value"), Object.class));
             }
-            return new ParameterizedQuery(node.get("sql").asString(), values, types);
+            try {
+                return new ParameterizedQuery(node.get("sql").asString(), values, types);
+            } catch (ApiException invalidBinding) {
+                throw new SqlCandidateException(Reason.BINDING, invalidBinding);
+            }
         } catch (ApiException p) {
             throw p;
         } catch (RuntimeException e) {

@@ -4,7 +4,8 @@ import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
-import com.nl2query.query_engine.schema.SchemaAllowlist;
+import com.nl2query.query_engine.schema.SchemaLink;
+import com.nl2query.query_engine.schema.StudentPercentage;
 
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
@@ -49,8 +50,9 @@ public class SqlPromptBuilder {
         var access = context.access();
         var data = new LinkedHashMap<String, Object>();
         data.put("schema", access.columns());
-        data.put("joins", access.joins().stream().map(SchemaAllowlist.Link::expression).toList());
-        if (access.percentage()) data.put("studentPercentage", SchemaAllowlist.PERCENTAGE);
+        data.put("primaryKeys", access.primaryKeys());
+        data.put("joins", access.joins().stream().map(SchemaLink::expression).toList());
+        if (access.percentage()) data.put("studentPercentage", StudentPercentage.EXPRESSION);
         if (expected != null) data.put("canonicalEmployeeQuery", expected);
         if (correction != null) data.put("refinement", correction);
         data.put("examples", context.examples());

@@ -24,6 +24,8 @@ import java.util.function.Supplier;
  */
 @Service
 public class ChatOrchestrator {
+    private static final int MAX_GENERATION_RETRIES = 3;
+
     private final RedisSessionStore sessions;
     private final QueryAuditService history;
     private final SchemaCatalogRepository catalog;
@@ -194,7 +196,15 @@ public class ChatOrchestrator {
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
         if (access.columns().isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
-        var parsed = EmployeeQueryParser.extract(question);
+        var parsed = EmployeeQueryParser.extract(question).filter(match -> {
+            // A renamed or removed demo field must not force obsolete SQL into a new prompt.
+            try {
+                validator.validate(match.query(), access);
+                return true;
+            } catch (SqlCandidateException incompatible) {
+                return false;
+            }
+        });
         String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
         var search =
                 timed(
@@ -207,36 +217,28 @@ public class ChatOrchestrator {
         diagnostics.put("equivalenceValidated", hit != null);
         diagnostics.put("llmInvoked", hit == null);
         diagnostics.put("exampleCount", 0);
-        ParameterizedQuery query;
-        Set<String> selected;
         String source;
+        Executed executed;
         if (hit != null) {
             source = hit.score() == null ? "EXACT_CACHE" : "SEMANTIC_CACHE";
-            selected = Set.of("hr.employee123");
-            query = hit.query();
+            var selected = Set.of(EmployeeQueryParser.EMPLOYEE);
+            diagnostics.put("selectedTables", selected);
+            diagnostics.put("generationAttempts", 0);
+            if (!cache.active(hit, version)) throw stale();
+            executed = execute(hit.query(), version, selected, diagnostics);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
             var context =
                     timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access));
-            selected = context.access().columns().keySet();
+            diagnostics.put("selectedTables", context.access().columns().keySet());
             diagnostics.put("selectedChunks", context.chunks());
             diagnostics.put("exampleCount", context.examples().size());
-            query =
-                    timed(
-                            diagnostics,
-                            "generationMs",
-                            () ->
-                                    generator.generate(
-                                            question,
-                                            context,
-                                            parsed.map(EmployeeQueryParser.Match::query).orElse(null),
-                                            correction));
+            executed = generateAndExecute(
+                    question, context, parsed.map(EmployeeQueryParser.Match::query).orElse(null),
+                    correction, diagnostics);
         }
-        diagnostics.put("selectedTables", selected);
-        if (!version.equals(catalog.version()) || hit != null && !cache.active(hit, version))
-            throw new ApiException(409, "STALE", "Schema or template changed. Retry the question.");
-        var validated = validator.validate(query, catalog.access(version).restrict(selected));
-        var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
+        var query = executed.query();
+        var result = executed.result();
         UUID template = hit == null ? null : hit.templateId();
         Double score = hit == null ? null : hit.score();
         history.success(
@@ -268,14 +270,56 @@ public class ChatOrchestrator {
                 diagnostics);
     }
 
+    private record Executed(ParameterizedQuery query, QueryExecutor.Result result) {}
+
+    // One shared budget covers malformed output, validation and correctable PostgreSQL errors.
+    private Executed generateAndExecute(
+            String question,
+            QueryContextRetriever.Context context,
+            ParameterizedQuery expected,
+            SqlPromptBuilder.Correction correction,
+            Map<String, Object> diagnostics) {
+        var feedback = new LinkedHashSet<SqlCandidateException.Reason>();
+        for (int attempt = 1; ; attempt++) {
+            diagnostics.put("generationAttempts", attempt);
+            try {
+                var candidate = timed(diagnostics, "generationMs",
+                        () -> generator.generate(question, context, expected, correction, feedback));
+                return execute(candidate, context.access().version(), context.access().columns().keySet(),
+                        diagnostics);
+            } catch (SqlCandidateException failure) {
+                if (attempt > MAX_GENERATION_RETRIES) throw failure;
+                feedback.add(failure.reason);
+                diagnostics.put("retryReasons", feedback);
+            }
+        }
+    }
+
+    private Executed execute(
+            ParameterizedQuery query,
+            SchemaCatalogRepository.Version version,
+            Set<String> selected,
+            Map<String, Object> diagnostics) {
+        if (!version.equals(catalog.version())) throw stale();
+        var validated = validator.validate(query, catalog.access(version).restrict(selected));
+        var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
+        return new Executed(query, result);
+    }
+
+    private static ApiException stale() {
+        return new ApiException(409, "STALE", "Schema or template changed. Retry the question.");
+    }
+
     private static long elapsed(long start) {
         return (System.nanoTime() - start) / 1_000_000;
     }
 
     private static <T> T timed(Map<String, Object> timings, String key, Supplier<T> work) {
         long start = System.nanoTime();
-        T result = work.get();
-        timings.put(key, elapsed(start));
-        return result;
+        try {
+            return work.get();
+        } finally {
+            timings.merge(key, elapsed(start), (total, duration) -> (long) total + (long) duration);
+        }
     }
 }

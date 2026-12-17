@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.*;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.generation.LlmSqlGenerator;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.*;
-import com.nl2query.query_engine.schema.SchemaAllowlist;
+import com.nl2query.query_engine.schema.SchemaLink;
 import com.nl2query.query_engine.security.IntentGuard;
 
 import org.junit.jupiter.api.Test;
@@ -42,8 +42,13 @@ class SqlValidatorTest {
                                             "max_marks",
                                             "numeric"),
                             "academic.student",
-                                    Map.of("student_id", "int4", "student_name", "varchar")),
-                    SchemaAllowlist.LINKS,
+                                    Map.of("student_id", "int4", "student_name", "varchar", "department_id", "int4"),
+                            "academic.department",
+                                    Map.of("department_id", "int4", "department_name", "varchar")),
+                    List.of(new SchemaLink("academic.marks", "academic.student", "student_id", "student_id"),
+                            new SchemaLink("academic.student", "academic.department", "department_id", "department_id")),
+                    Map.of("hr.employee123", "employee_id", "academic.student", "student_id",
+                            "academic.department", "department_id"),
                     true);
 
     @ParameterizedTest
@@ -73,6 +78,9 @@ class SqlValidatorTest {
                     + " hr.employee123)",
                 "SELECT salary FROM hr.employee123 ORDER BY pg_sleep(3)",
                 "SELECT COUNT(DISTINCT salary) FROM hr.employee123",
+                "SELECT COUNT(DISTINCT student_name) FROM academic.student",
+                "SELECT SUM(DISTINCT student_id) FROM academic.student",
+                "SELECT COUNT(DISTINCT student_id, department_id) FROM academic.student",
                 "SELECT s.student_id FROM academic.student s JOIN academic.marks m ON"
                     + " s.student_id=m.max_marks",
                 "SELECT student_id FROM academic.student s JOIN academic.marks m ON"
@@ -84,6 +92,70 @@ class SqlValidatorTest {
     void rejectsUnsupportedSql(String sql) {
         assertThatThrownBy(() -> validator.validate(new ParameterizedQuery(sql, Map.of(), Map.of()), access))
                 .isInstanceOf(ApiException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"=", "IN"})
+    void approvedLookupUsesTypedParametersAcrossBothScopes(String operator) {
+        var sql = "SELECT s.student_name FROM academic.student s WHERE s.student_id > :min_id"
+                + " AND s.department_id " + operator
+                + " (SELECT d.department_id FROM academic.department d WHERE d.department_name = :dept)";
+        var query = new ParameterizedQuery(sql, Map.of("min_id", 1, "dept", "Computer Science"),
+                Map.of("min_id", "INTEGER", "dept", "VARCHAR"));
+        assertThat(validator.validate(query, access)).isNotNull();
+        assertThatThrownBy(() -> validator.validate(query, access.restrict(Set.of("academic.student"))))
+                .isInstanceOf(SqlCandidateException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "SELECT department_id FROM academic.department WHERE department_name = 'CS'",
+        "SELECT department_id FROM academic.department WHERE department_id = 1",
+        "SELECT department_id FROM academic.department WHERE department_id = :dept",
+        "SELECT department_id FROM academic.department WHERE department_name = :missing",
+        "SELECT department_id FROM academic.department",
+        "SELECT department_id FROM academic.department WHERE department_name = :dept LIMIT 1",
+        "SELECT department_id FROM academic.department WHERE department_name = :dept FOR UPDATE",
+        "SELECT department_id FROM academic.department d WHERE s.student_name = :dept",
+        "SELECT employee_id FROM hr.employee123 WHERE employee_name = :dept",
+        "SELECT department_id FROM other.department WHERE department_name = :dept",
+        "SELECT department_id, department_name FROM academic.department WHERE department_name = :dept",
+        "SELECT department_id FROM academic.department WHERE department_name = :dept UNION SELECT department_id FROM academic.student",
+        "SELECT department_id FROM academic.department WHERE department_id IN (SELECT department_id FROM academic.student WHERE student_name = :dept)"
+    })
+    void rejectsInvalidInnerQueries(String inner) {
+        var sql = "SELECT s.student_name FROM academic.student s WHERE s.department_id IN (" + inner + ")";
+        var query = new ParameterizedQuery(sql, Map.of("dept", "Computer Science"), Map.of("dept", "VARCHAR"));
+        assertThatThrownBy(() -> validator.validate(query, access)).isInstanceOf(SqlCandidateException.class);
+    }
+
+    @Test
+    void countDistinctRequiresAnApprovedKeyAndTypedFilter() {
+        var query = LlmSqlGenerator.parse("""
+                {"status":"SUCCESS","sql":"SELECT COUNT(DISTINCT m.student_id) FROM academic.marks m WHERE m.marks_obtained > :score",
+                 "parameters":[{"name":"score","type":"numeric","value":80}],"clarification":null}
+                """);
+        assertThat(query.types()).containsEntry("score", "NUMERIC");
+        assertThat(validator.validate(query, access)).isNotNull();
+        assertThatThrownBy(() -> validator.validate(query, access.restrict(Set.of("academic.marks"))))
+                .isInstanceOf(SqlCandidateException.class);
+    }
+
+    @Test
+    void foreignKeyNamesCanDifferButBothEndpointsMustMatch() {
+        var dynamic = new Access(access.version(),
+                Map.of("billing.invoices", Map.of("id", "int8", "buyer_id", "int8"),
+                        "billing.buyers", Map.of("id", "int8", "name", "text")),
+                List.of(new SchemaLink("billing.invoices", "billing.buyers", "buyer_id", "id")),
+                Map.of("billing.buyers", "id", "billing.invoices", "id"), false);
+        var sql = "SELECT b.name FROM billing.buyers b JOIN billing.invoices i ON b.id = i.buyer_id"
+                + " WHERE i.id = :invoice";
+        var query = new ParameterizedQuery(sql, Map.of("invoice", 4000000000L), Map.of("invoice", "BIGINT"));
+        assertThat(validator.validate(query, dynamic)).isNotNull();
+        var wrong = new ParameterizedQuery(sql.replace("i.buyer_id", "i.id"), query.values(), query.types());
+        assertThatThrownBy(() -> validator.validate(wrong, dynamic)).isInstanceOf(SqlCandidateException.class);
+        assertThatThrownBy(() -> validator.validate(query, dynamic.restrict(Set.of("billing.buyers"))))
+                .isInstanceOf(SqlCandidateException.class);
     }
 
     @Test

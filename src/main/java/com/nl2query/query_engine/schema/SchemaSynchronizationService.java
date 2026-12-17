@@ -1,6 +1,5 @@
 package com.nl2query.query_engine.schema;
 
-import static com.nl2query.query_engine.schema.SchemaAllowlist.*;
 import static com.nl2query.query_engine.schema.SchemaIngestionService.*;
 
 import com.nl2query.query_engine.common.ApiException;
@@ -148,10 +147,12 @@ public class SchemaSynchronizationService {
                         .map(Chunk::text)
                         .filter(text -> !reusable.containsKey(hash(text)))
                         .toList();
-        if (!missing.isEmpty()) {
-            var batch = embeddings.batch(missing);
-            for (int i = 0; i < missing.size(); i++)
-                reusable.put(hash(missing.get(i)), batch.get(i));
+        // Bound each provider request even on the first sync of a large database.
+        final int batchSize = 32;
+        for (int start = 0; start < missing.size(); start += batchSize) {
+            var texts = missing.subList(start, Math.min(start + batchSize, missing.size()));
+            var batch = embeddings.batch(texts);
+            for (int i = 0; i < texts.size(); i++) reusable.put(hash(texts.get(i)), batch.get(i));
         }
         return snapshot.chunks().stream().map(c -> reusable.get(hash(c.text()))).toList();
     }
@@ -160,7 +161,6 @@ public class SchemaSynchronizationService {
         var ids = new HashMap<String, UUID>();
         int index = 0;
         for (Chunk chunk : snapshot.chunks()) {
-            var table = TABLES.get(chunk.table());
             var parts = chunk.table().split("[.]");
             UUID id = UUID.randomUUID();
             ids.put(chunk.table(), id);
@@ -173,9 +173,9 @@ public class SchemaSynchronizationService {
                     snapshot.database(),
                     parts[0],
                     parts[1],
-                    table.name(),
-                    table.domain(),
-                    table.description(),
+                    chunk.name(),
+                    chunk.domain(),
+                    chunk.description(),
                     version,
                     hash(chunk.toString()));
             for (var c : chunk.columns())
@@ -193,10 +193,10 @@ public class SchemaSynchronizationService {
                         c.nullable(),
                         c.primary(),
                         c.foreign());
-            for (var alias : table.aliases())
+            for (var alias : chunk.aliases())
                 db.update(
-                        "insert into schema_alias(table_id,alias_name,is_verified) values"
-                            + " (?,?,true)",
+                        "insert into schema_alias(table_id,alias_name,is_verified,alias_source) values"
+                            + " (?,?,true,'GENERATED')",
                         id,
                         alias);
             db.update(
@@ -205,7 +205,7 @@ public class SchemaSynchronizationService {
                     values (?,'TABLE',?,?,cast(? as vector),cast(? as jsonb),?,?,?)
                     """,
                     id,
-                    table.domain(),
+                    chunk.domain(),
                     chunk.text(),
                     vectors.get(index++),
                     json.writeValueAsString(Map.of("table", chunk.table())),
@@ -228,9 +228,11 @@ public class SchemaSynchronizationService {
                                                 List.of(
                                                         Map.of(
                                                                 "sourceColumn",
-                                                                link.key(),
+                                                                link.sourceColumn(),
                                                                 "targetColumn",
-                                                                link.key())))));
+                                                                link.targetColumn())))));
+        if (snapshot.chunks().stream().noneMatch(chunk -> chunk.table().equals(StudentPercentage.TABLE)
+                && supportsPercentage(chunk.columns()))) return;
         db.update(
                 """
                 insert into business_metric(metric_name,business_domain,description,calculation_definition,sql_expression,
@@ -238,7 +240,7 @@ public class SchemaSynchronizationService {
                 values ('student_percentage','Education','Percentage of total possible marks','Total obtained divided by total possible times 100',
                   ?,'["academic.marks","academic.student"]','["marks_obtained","max_marks"]','["student_id"]',true,?)
                 """,
-                PERCENTAGE,
+                StudentPercentage.EXPRESSION,
                 version);
     }
 }

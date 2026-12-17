@@ -58,7 +58,7 @@ class GuestQueryTest {
                         new SchemaCatalogRepository.Access(
                                 version,
                                 Map.of("hr.employee123", Map.of("employee_id", "int4")),
-                                List.of(),
+                                List.of(), Map.of("hr.employee123", "employee_id"),
                                 false));
         var id = UUID.randomUUID();
         when(history.begin(eq("guest"), any(UUID.class), anyString(), isNull(), eq(version)))

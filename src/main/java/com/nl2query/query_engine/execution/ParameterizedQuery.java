@@ -44,6 +44,8 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
                     var normalized = number.stripTrailingZeros();
                     yield normalized.scale() < 0 ? normalized.setScale(0) : normalized;
                 }
+                case "BIGINT" -> new BigDecimal(((Number) value).toString()).longValueExact();
+                case "UUID" -> UUID.fromString((String) value);
                 case "INTEGER" -> new BigDecimal(((Number) value).toString()).intValueExact();
                 case "VARCHAR" -> (String) value;
                 case "BOOLEAN" -> (Boolean) value;
@@ -65,6 +67,8 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
                                 switch (types.get(key)) {
                                     case "NUMERIC" -> Types.NUMERIC;
                                     case "INTEGER" -> Types.INTEGER;
+                                    case "BIGINT" -> Types.BIGINT;
+                                    case "UUID" -> Types.OTHER;
                                     case "VARCHAR" -> Types.VARCHAR;
                                     case "DATE" -> Types.DATE;
                                     case "BOOLEAN" -> Types.BOOLEAN;
