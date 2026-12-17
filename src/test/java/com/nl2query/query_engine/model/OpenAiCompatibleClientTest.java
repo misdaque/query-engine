@@ -7,6 +7,8 @@ import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -78,10 +80,19 @@ class OpenAiCompatibleClientTest {
             var batch = client.embed(List.of("first", "second"));
             assertThat(batch.getFirst()).containsExactly(0f, 1f);
             assertThat(client.generate("rules", "question")).isEqualTo("{}");
-            assertThat(json.readTree(requests.remove()).path("dimensions").asInt()).isEqualTo(2);
-            var messages = json.readTree(requests.remove()).path("messages");
+            var embedding = json.readTree(requests.remove());
+            assertThat(embedding.path("dimensions").asInt()).isEqualTo(2);
+            assertThat(embedding.has("temperature")).isFalse();
+            var generation = json.readTree(requests.remove());
+            assertThat(generation.get("temperature").isNumber()).isTrue();
+            assertThat(generation.get("temperature").asDouble()).isZero();
+            var messages = generation.path("messages");
             assertThat(messages.path(0).path("content").asString()).isEqualTo("rules");
             assertThat(messages.path(1).path("content").asString()).isEqualTo("question");
+            new OpenAiCompatibleClient(settings(url, 0.25), json).generate("rules", "question");
+            assertThat(json.readTree(requests.remove()).get("temperature").asDouble()).isEqualTo(0.25);
+            new OpenAiCompatibleClient(settings(url, null), json).generate("rules", "question");
+            assertThat(json.readTree(requests.remove()).has("temperature")).isFalse();
             assertThatThrownBy(
                             () ->
                                     new OpenAiCompatibleClient(settings(url + "/error"), json)
@@ -103,7 +114,18 @@ class OpenAiCompatibleClientTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(doubles = {-0.1, 2.1, Double.NaN, Double.POSITIVE_INFINITY})
+    void rejectsInvalidTemperature(double value) {
+        assertThatIllegalArgumentException().isThrownBy(() -> settings("unused", value))
+                .withMessageContaining("temperature");
+    }
+
     private QueryEngineProperties settings(String base) {
+        return settings(base, 0.0);
+    }
+
+    private QueryEngineProperties settings(String base, Double temperature) {
         return new QueryEngineProperties(
                 null,
                 null,
@@ -114,6 +136,7 @@ class OpenAiCompatibleClientTest {
                         "1",
                         2,
                         "mock-chat",
+                        temperature,
                         Duration.ofSeconds(3)),
                 null,
                 null,

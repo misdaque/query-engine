@@ -24,7 +24,8 @@ public record QueryEngineProperties(
 
     /**
      * Configures the model endpoint, credentials, timeouts, and model names. The embedding
-     * identity includes the model, version, and dimensions.
+     * identity includes the model, version, and dimensions. A null temperature leaves SQL
+     * generation sampling up to the provider.
      */
     public record Provider(
             String url,
@@ -33,7 +34,14 @@ public record QueryEngineProperties(
             String version,
             int dimensions,
             String model,
+            Double temperature,
             Duration timeout) {
+        public Provider {
+            if (temperature != null
+                    && (!Double.isFinite(temperature) || temperature < 0 || temperature > 2))
+                throw new IllegalArgumentException("nl2sql.provider.temperature must be between 0 and 2");
+        }
+
         public String identity() {
             return embedding + ":" + version + ":" + dimensions;
         }

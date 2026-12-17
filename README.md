@@ -143,6 +143,9 @@ See [application.yml](src/main/resources/application.yml) for the defaults.
 | NL2SQL_BUSINESS_USER, NL2SQL_BUSINESS_PASSWORD | Fall back to the knowledge login. Prefer a dedicated reader. |
 | NL2SQL_REDIS_HOST, NL2SQL_REDIS_PORT | localhost, 6379 |
 | NL2SQL_PROVIDER_URL | http://localhost:11434/v1 |
+| NL2SQL_LLM_TEMPERATURE | SQL generation only. Defaults to `0.0` for local Ollama. Accepts `0` through `2`. |
+
+For a model that does not support custom temperature, set `NL2SQL_LLM_TEMPERATURE` to an empty string or remove `nl2sql.provider.temperature` from the active configuration. The client then omits the field. Restart after changes. Embeddings are unaffected.
 
 The provider receives approved schema metadata, questions, parameterized example SQL and explicit refinement context. The server returns business rows directly to the caller. History and Redis contain no result rows. Schema sync and generation use real provider requests and may incur charges.
 
@@ -153,6 +156,25 @@ Open [Query Engine](http://localhost:8080/index.html) with the local Spring Boot
 The default demo user starts a Redis session on the first question. After a successful query, the next message refines that query. Close the follow-up label for an independent question, or select **Follow up** on an earlier result. When the model requests clarification, the page combines your answer with the unresolved question and submits it as a new request. Guest mode under **Demo user** skips sessions and follow-ups.
 
 **View SQL** shows the query, parameters and query ID. Recent chats and rows are kept in page memory and disappear on reload. The existing PostgreSQL audit records and Redis session retention still apply.
+
+### Semantic cache reads
+
+Use **Semantic cache reads** next to Send to change how the next question runs. The switch starts on and remembers your choice in this browser. Changing it keeps the current conversation and leaves saved templates intact.
+
+- **On** allows the usual template lookup and approved SQL examples.
+- **Off** skips both exact and semantic template matches and excludes saved SQL examples. The engine still retrieves schema context and asks the LLM to generate SQL. Follow-ups keep the selected parent query. Successful responses show `diagnostics.cacheOutcome = "DISABLED"` and `diagnostics.llmInvoked = true`.
+- **Writes** still require five-star feedback. Approved queries are indexed in `sql_templates` and `query_embeddings` under the existing reuse rules. A successful execution by itself only records history.
+
+In Swagger, add `"readSemanticCache": false` to the JSON body of a guest question, session question or refinement. For example, send this to `POST /api/v1/chat/query/guest`.
+
+```json
+{
+  "question": "Show employees earning more than 1 lakh",
+  "readSemanticCache": false
+}
+```
+
+Omitting the field allows reads by default. The server setting `--nl2sql.semantic-cache.enabled=false` overrides all clients and disables the switch. Feedback indexing stays available.
 
 ## Swagger walkthrough
 

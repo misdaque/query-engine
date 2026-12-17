@@ -86,6 +86,7 @@ public class SchemaController {
         }
         result.put("embedding", config.provider().identity());
         result.put("model", config.provider().model());
+        result.put("semanticCacheReadsEnabled", config.semanticCache().enabled());
         result.put("providerConfigured", config.provider().configured());
         return result;
     }

@@ -63,10 +63,24 @@ h1 {font-weight:550; font-size:clamp(32px,3vw,44px); letter-spacing:-.048em; lin
 #composer:focus-within {border-color:color-mix(in srgb,var(--ink) 30%,var(--line))}
 textarea {display:block; width:100%; font-size:16px; line-height:24px; resize:none; outline:none!important; min-height:56px; max-height:150px}
 .tools,#model,#context {display:flex; align-items:center}
-.tools {justify-content:space-between; margin-top:12px}
-#model {gap:7px; color:var(--dim); font-size:13px; font-weight:500}
+.tools {gap:16px; margin-top:12px}
+#model {min-width:0; margin-right:auto; gap:7px; color:var(--dim); font-size:13px; font-weight:500}
+#model span {overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+.cache-toggle {display:flex; align-items:center; gap:8px; flex:none; min-height:34px; font-size:13px; font-weight:500; cursor:pointer}
+#cache-reads {appearance:none; cursor:pointer; margin:0; width:34px; height:20px; border-radius:12px; background:var(--quiet); padding:3px}
+#cache-reads::before {content:""; display:block; width:14px; height:14px; border-radius:50%; background:white}
+#cache-reads:checked {background:var(--accent)}
+#cache-reads:checked::before {transform:translateX(14px)}
+.cache-toggle:has(:disabled),#cache-reads:disabled {color:var(--dim); cursor:default}
+#cache-note {margin:6px 0 0; font-size:12px; color:var(--dim)}
+@media(forced-colors:active) {#cache-reads {appearance:auto}}
+@media(max-width:480px) {
+  .tools {gap:6px 12px; flex-wrap:wrap}
+  #model {flex-basis:100%}
+  .cache-toggle {margin-right:auto}
+}
 #model svg {color:var(--accent); width:17px}
-#send {width:38px; height:38px; background:var(--accent); color:white; border-radius:50%; justify-content:center}
+#send {flex:none; width:38px; height:38px; background:var(--accent); color:white; border-radius:50%; justify-content:center}
 #send:hover:not(:disabled) {background:#dc4327}
 #send:disabled {opacity:.76}
 #send svg {width:21px; height:21px; stroke-width:2.2}

@@ -127,18 +127,13 @@ public class OpenAiCompatibleClient implements EmbeddingProvider, SqlGenerationP
                 List.of(
                         Map.of("role", "system", "content", instructions),
                         Map.of("role", "user", "content", input));
-        var response =
-                post(
-                        "/chat/completions",
-                        Map.of(
-                                "model",
-                                provider.model(),
-                                "messages",
-                                messages,
-                                "response_format",
-                                Map.of("type", "json_object"),
-                                "max_completion_tokens",
-                                1500));
+        var body = new LinkedHashMap<String, Object>();
+        body.put("model", provider.model());
+        body.put("messages", messages);
+        body.put("response_format", Map.of("type", "json_object"));
+        body.put("max_completion_tokens", 1500);
+        if (provider.temperature() != null) body.put("temperature", provider.temperature());
+        var response = post("/chat/completions", body);
         var choice = response.path("choices").path(0);
         if (!"stop".equals(choice.path("finish_reason").asString("")))
             throw ApiException.unavailable("Incomplete generation");

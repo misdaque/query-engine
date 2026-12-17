@@ -9,6 +9,30 @@ let active;
 let user = 'demo-user';
 let guest = false;
 
+const cacheReads = $('#cache-reads');
+const cacheKey = 'query-engine.readSemanticCache';
+let preferCache = true;
+try {
+  preferCache = localStorage.getItem(cacheKey) !== 'false';
+} catch { /* Storage is optional. Keep the preference in this tab. */ }
+
+function showCacheSetting(available) {
+  cacheReads.disabled = !available;
+  cacheReads.checked = available && preferCache;
+  const note = $('#cache-note');
+  note.hidden = cacheReads.checked;
+  note.textContent = (available ? '' : 'Cache reads are disabled on the server. ') +
+    'Each question uses RAG and the LLM. Five-star feedback still saves SQL.';
+}
+cacheReads.onchange = () => {
+  preferCache = cacheReads.checked;
+  showCacheSetting(true);
+  try {
+    localStorage.setItem(cacheKey, String(preferCache));
+  } catch { /* The current tab still uses the selected setting. */ }
+};
+showCacheSetting(true);
+
 // Render all database and model output as plain text.
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -55,6 +79,9 @@ async function diagnostics() {
     status = await api('/diagnostics');
   } catch {
     status = {};
+  }
+  if (typeof status.semanticCacheReadsEnabled === 'boolean') {
+    showCacheSetting(status.semanticCacheReadsEnabled);
   }
   const schema = status.knowledge;
   const connected = status.business && status.business !== 'unavailable';
@@ -251,10 +278,11 @@ function render() {
 }
 
 async function run(chat, turn) {
-  if (chat.guest) return api('/chat/query/guest', {question:turn.text});
+  const readSemanticCache = cacheReads.checked;
+  if (chat.guest) return api('/chat/query/guest', {question:turn.text, readSemanticCache});
   const userId = chat.user;
   if (!chat.sessionId) chat.sessionId = (await api('/sessions', {userId})).sessionId;
-  const session = {userId, sessionId:chat.sessionId};
+  const session = {userId, sessionId:chat.sessionId, readSemanticCache};
   // Only successful executions have SQL to refine. A clarification is a new question
   // comprising the unresolved request and the user's answer to the model.
   if (turn.parent?.result) {
