@@ -3,9 +3,10 @@ package com.nl2query.query_engine.execution;
 import static org.assertj.core.api.Assertions.*;
 
 import com.nl2query.query_engine.common.ApiException;
-import com.nl2query.query_engine.generation.LlmSqlGenerator;
+import com.nl2query.query_engine.generation.StructuredResponseParser;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.*;
 import com.nl2query.query_engine.schema.SchemaLink;
+import com.nl2query.query_engine.schema.StudentPercentage;
 import com.nl2query.query_engine.security.IntentGuard;
 
 import org.junit.jupiter.api.Test;
@@ -131,7 +132,7 @@ class SqlValidatorTest {
 
     @Test
     void countDistinctRequiresAnApprovedKeyAndTypedFilter() {
-        var query = LlmSqlGenerator.parse("""
+        var query = StructuredResponseParser.parse("""
                 {"status":"SUCCESS","sql":"SELECT COUNT(DISTINCT m.student_id) FROM academic.marks m WHERE m.marks_obtained > :score",
                  "parameters":[{"name":"score","type":"numeric","value":80}],"clarification":null}
                 """);
@@ -173,6 +174,53 @@ class SqlValidatorTest {
     }
 
     @Test
+    void enrollmentScopeDependsOnThePercentageQuestion() {
+        assertThat(StudentPercentage.departmentSummary("Students above 80% in Computer Science")).isTrue();
+        assertThat(StudentPercentage.departmentSummary("Student percentage in the History department")).isTrue();
+        for (var question : List.of("Students above 80% in a Computer Science course",
+                "CS students above 80% in 2026", "CS students with enrollments and their percentage",
+                "Students in the CS department", "Show average marks by teacher"))
+            assertThat(StudentPercentage.departmentSummary(question)).isFalse();
+    }
+
+    private static final String GROUPED = "SELECT student_id FROM academic.marks GROUP BY student_id HAVING ";
+
+    @Test
+    void validatesAggregateResultTypesAndCombinedConditions() {
+        var query = new ParameterizedQuery(GROUPED + "COUNT(*) >= :minimum AND AVG(marks_obtained) > :score"
+                + " AND MAX(marks_obtained) <= :score AND SUM(student_id) <> :minimum"
+                + " AND MIN(student_id) = :id AND COUNT(DISTINCT student_id) < :minimum",
+                Map.of("minimum", 2, "score", 80.5, "id", 1),
+                Map.of("minimum", "BIGINT", "score", "NUMERIC", "id", "INTEGER"));
+        var validated = validator.validate(query, access);
+        assertThat(QueryExplanationService.explain(validated, null, false, 1).steps().toString())
+                .contains("at least 2", "average", "greater than 80.5", "at most 80.5", "different from 2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"percentage > :score", "student_id > :score", "SUM(marks_obtained) > 80",
+            "AVG(marks_obtained) > :missing", "COUNT(*) > :score", "AVG(marks_obtained) > :score OR COUNT(*) > :score",
+            "SUM(marks_obtained) > (SELECT max_marks FROM academic.marks)", "SUM(hidden) > :score",
+            "SUM(marks_obtained) / SUM(max_marks) > :score", "SUM(DISTINCT marks_obtained) > :score",
+            "MAX(marks_obtained) > :score + 1", "AVG(marks_obtained) > :score UNION SELECT student_id FROM academic.student"})
+    void rejectsUnapprovedAggregateFilters(String clause) {
+        assertThatThrownBy(() -> validator.validate(new ParameterizedQuery(GROUPED + clause,
+                Map.of("score", 80), Map.of("score", "NUMERIC")), access)).isInstanceOf(SqlCandidateException.class);
+    }
+
+    @Test
+    void percentageInHavingRequiresApprovalAndCorrectBinding() {
+        var sql = GROUPED + "SUM(marks_obtained) * 100.0 / NULLIF(SUM(max_marks), 0) > :score";
+        var query = new ParameterizedQuery(sql, Map.of("score", 80), Map.of("score", "NUMERIC"));
+        validator.validate(query, access);
+        var disabled = new Access(access.version(), access.columns(), access.joins(), access.primaryKeys(), false);
+        assertThatThrownBy(() -> validator.validate(query, disabled)).isInstanceOfSatisfying(
+                SqlCandidateException.class, e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.METRIC));
+        assertThatThrownBy(() -> validator.validate(new ParameterizedQuery(sql, query.values(),
+                Map.of("score", "INTEGER")), access)).isInstanceOf(SqlCandidateException.class);
+    }
+
+    @Test
     void bindings() {
         var sql = "SELECT employee_id FROM hr.employee123 WHERE salary > :salary";
         assertThatThrownBy(
@@ -210,7 +258,7 @@ class SqlValidatorTest {
         String valid =
                 "{\"status\":\"SUCCESS\",\"sql\":\"SELECT COUNT(*) FROM"
                     + " hr.employee123\",\"parameters\":[],\"clarification\":null}";
-        assertThat(LlmSqlGenerator.parse(valid).values()).isEmpty();
+        assertThat(StructuredResponseParser.parse(valid).values()).isEmpty();
         for (String raw :
                 List.of(
                         valid + valid,
@@ -219,6 +267,6 @@ class SqlValidatorTest {
                         "null",
                         valid.replace("[]", "[{}]"),
                         valid.replace("SUCCESS", "REJECTED")))
-            assertThatThrownBy(() -> LlmSqlGenerator.parse(raw)).isInstanceOf(ApiException.class);
+            assertThatThrownBy(() -> StructuredResponseParser.parse(raw)).isInstanceOf(ApiException.class);
     }
 }

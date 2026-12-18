@@ -48,6 +48,7 @@ class GuestQueryTest {
                         mock(SqlGenerator.class),
                         new SqlValidator(),
                         executor,
+                        (question, query, inline) -> inline,
                         settings);
         var mvc =
                 MockMvcBuilders.standaloneSetup(new ChatController(chat, sessions, history))
@@ -81,12 +82,17 @@ class GuestQueryTest {
                                 .content("{\"question\":\"Count employees\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.rows[0][0]").value(6))
+                .andExpect(jsonPath("$.explanation.steps[1]").value("Show the number of matching records."))
+                .andExpect(jsonPath("$.explanation.rationale").doesNotExist())
                 .andExpect(jsonPath("$.queryId").value(id.toString()));
         mvc.perform(
                         post(path)
                                 .contentType("application/json")
                                 .content("{\"question\":\"Delete all employees\"}"))
-                .andExpect(status().is(422));
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.queryId").value(id.toString()))
+                .andExpect(jsonPath("$.diagnostics.generationAttempts").value(0))
+                .andExpect(jsonPath("$.diagnostics.failureStage").value("INTENT"));
         mvc.perform(post(path).contentType("application/json").content("{\"question\":\" \"}"))
                 .andExpect(status().isBadRequest());
         mvc.perform(

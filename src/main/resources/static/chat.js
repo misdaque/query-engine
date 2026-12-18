@@ -183,6 +183,22 @@ function dataTable(result) {
   return wrap;
 }
 
+function explanationView(explanation) {
+  const section = el('section', null, 'explanation');
+  const {rationale, steps, limitations} = explanation;
+  if (rationale) {
+    section.append(el('strong', 'Why this approach'), el('p', rationale));
+  }
+  const details = el('details');
+  details.open = !rationale;
+  const list = el('ul');
+  steps.forEach(step => list.append(el('li', step)));
+  details.append(el('summary', 'How the result was calculated'), list);
+  section.append(details);
+  limitations.forEach(note => section.append(el('p', note, 'notice')));
+  return section;
+}
+
 function sqlView(result) {
   const details = el('details');
   details.ontoggle = () => {
@@ -250,6 +266,7 @@ function message(turn) {
     const count = r.rowCount + (r.rowCount === 1 ? ' row' : ' rows') + (r.truncated ? ' · Truncated' : '');
     const time = r.latencyMs < 1000 ? r.latencyMs + ' ms' : (r.latencyMs / 1000).toFixed(2) + ' s';
     node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time));
+    if (r.explanation) node.append(explanationView(r.explanation));
     node.append(r.rowCount ? dataTable(r) : el('p', 'No matching rows. Try changing the filters.'));
     if (turn.parent?.result?.sql === r.sql && JSON.stringify(turn.parent.result.parameters) === JSON.stringify(r.parameters)) {
       node.append(el('p', 'The SQL and parameters are unchanged. Check whether the model applied your correction.', 'notice'));
@@ -315,9 +332,6 @@ async function submit(event) {
     if (!chat.guest) chat.parent = turn;
   } catch (error) {
     turn.error = error;
-    if (error.code === 'REJECTED') {
-      turn.error = new Error('The request or generated SQL was rejected. Try naming the fields and filters you want to read.');
-    }
     turn.clarify = error.code === 'CLARIFICATION_REQUIRED' && !chat.guest;
     if (turn.clarify) chat.parent = turn;
     if (error.code === 'NOT_FOUND' && !chat.guest) {

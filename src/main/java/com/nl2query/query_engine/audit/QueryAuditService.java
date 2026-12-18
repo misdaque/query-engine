@@ -1,7 +1,9 @@
 package com.nl2query.query_engine.audit;
 
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.common.QueryDiagnostics;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
+import com.nl2query.query_engine.execution.QueryExplanation;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -61,13 +63,18 @@ public class QueryAuditService {
             int rowCount,
             long executionTimeMs,
             Double similarityScore,
-            String errorCode) {}
+            String errorCode,
+            QueryExplanation explanation,
+            QueryDiagnostics diagnostics,
+            String errorMessage) {}
 
     public Execution get(UUID id, String user) {
         return db
                 .query(
                         """
-                        select *,query_signature->'types' as types from query_history where query_id=? and user_id=?
+                        select *,query_signature->'types' as types,query_signature->'explanation' as explanation,
+                               query_signature->'diagnostics' as diagnostics
+                        from query_history where query_id=? and user_id=?
                         """,
                         (rs, i) -> {
                             var version =
@@ -108,7 +115,12 @@ public class QueryAuditService {
                                     rs.getInt("row_count"),
                                     rs.getLong("execution_time_ms"),
                                     rs.getObject("similarity_score", Double.class),
-                                    rs.getString("error_code"));
+                                    rs.getString("error_code"),
+                                    rs.getString("explanation") == null ? null :
+                                            json.readValue(rs.getString("explanation"), QueryExplanation.class),
+                                    rs.getString("diagnostics") == null ? null :
+                                            json.readValue(rs.getString("diagnostics"), QueryDiagnostics.class),
+                                    rs.getString("error_message"));
                         },
                         id,
                         user)
@@ -126,10 +138,17 @@ public class QueryAuditService {
             Double score,
             String model,
             ParameterizedQuery query,
+            QueryExplanation explanation,
+            QueryDiagnostics diagnostics,
             Map<String, Object> signature,
             int rows,
             long executionMs,
             long totalMs) {
+        var metadata = new LinkedHashMap<String, Object>();
+        metadata.put("signature", signature);
+        metadata.put("diagnostics", diagnostics);
+        metadata.put("types", query.types());
+        if (explanation != null) metadata.put("explanation", explanation);
         int updates =
                 db.update(
                         """
@@ -145,8 +164,7 @@ public class QueryAuditService {
                         model == null ? null : query.sql(),
                         query.sql(),
                         json.writeValueAsString(query.values()),
-                        json.writeValueAsString(
-                                Map.of("signature", signature, "types", query.types())),
+                        json.writeValueAsString(metadata),
                         rows,
                         executionMs,
                         totalMs,
@@ -173,11 +191,15 @@ public class QueryAuditService {
                 };
         db.update(
                 """
-                update query_history set execution_status=?,error_code=?,total_response_time_ms=?,completed_at=now()
+                update query_history set execution_status=?,error_code=?,error_message=?,
+                    query_signature=cast(? as jsonb),total_response_time_ms=?,completed_at=now()
                 where query_id=? and execution_status='PENDING'
                 """,
                 status,
                 error.code,
+                error.code.equals("REJECTED") || error instanceof com.nl2query.query_engine.execution.SqlCandidateException
+                        ? error.getMessage() : null,
+                json.writeValueAsString(Map.of("diagnostics", error.diagnostics)),
                 elapsed,
                 id);
     }

@@ -19,7 +19,7 @@ public class SchemaCatalogRepository {
 
     public SchemaCatalogRepository(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db, QueryEngineProperties settings) {
         this.db = db;
-        model = settings.provider().identity();
+        model = settings.embedding().identity();
     }
 
     /**
@@ -37,7 +37,17 @@ public class SchemaCatalogRepository {
             Map<String, Map<String, String>> columns,
             List<SchemaLink> joins,
             Map<String, String> primaryKeys,
-            boolean percentage) {
+            boolean percentage,
+            Map<String, String> labels) {
+        public Access(Version version, Map<String, Map<String, String>> columns,
+                List<SchemaLink> joins, Map<String, String> primaryKeys, boolean percentage) {
+            this(version, columns, joins, primaryKeys, percentage, Map.of());
+        }
+
+        public String label(String key) {
+            return labels.getOrDefault(key, key.substring(key.lastIndexOf('.') + 1).replace('_', ' '));
+        }
+
         public Optional<String> primaryKey(String table) {
             return Optional.ofNullable(primaryKeys.get(table));
         }
@@ -54,8 +64,13 @@ public class SchemaCatalogRepository {
                             .toList();
             var keys = new TreeMap<>(primaryKeys);
             keys.keySet().retainAll(selected.keySet());
+            var names = new HashMap<String, String>();
+            selected.forEach((table, fields) -> {
+                names.put(table, label(table));
+                fields.keySet().forEach(field -> names.put(table + "." + field, label(table + "." + field)));
+            });
             return new Access(version, selected, links, keys,
-                    percentage && selected.containsKey(StudentPercentage.TABLE));
+                    percentage && selected.containsKey(StudentPercentage.TABLE), names);
         }
     }
 
@@ -71,13 +86,14 @@ public class SchemaCatalogRepository {
     public Access access(Version v) {
         var columns = new TreeMap<String, Map<String, String>>();
         var keys = new TreeMap<String, String>();
+        var labels = new HashMap<String, String>();
         db.query(
                 """
                 select schema_name||'.'||physical_name,c.column_name,c.data_type,
                        c.is_primary_key AND NOT EXISTS (
                            SELECT FROM column_catalog other WHERE other.table_id = c.table_id
                              AND other.is_primary_key AND other.column_id <> c.column_id
-                       ) AS single_pk
+                       ) AS single_pk, t.logical_name, c.logical_name
                 from schema_catalog t join column_catalog c using(table_id)
                 where t.schema_version=? and t.is_queryable and c.is_queryable and not c.is_sensitive
                 """,
@@ -85,6 +101,8 @@ public class SchemaCatalogRepository {
                     String table = rs.getString(1), col = rs.getString(2);
                     columns.computeIfAbsent(table, key -> new TreeMap<>()).put(col, rs.getString(3));
                     if (rs.getBoolean("single_pk")) keys.put(table, col);
+                    if (rs.getString(5) != null) labels.put(table, rs.getString(5));
+                    if (rs.getString(6) != null) labels.put(table + "." + col, rs.getString(6));
                 },
                 v.schema());
         var links = new ArrayList<SchemaLink>();
@@ -115,6 +133,6 @@ public class SchemaCatalogRepository {
                                 Boolean.class,
                                 v.schema(),
                                 StudentPercentage.EXPRESSION);
-        return new Access(v, columns, links, keys, metric);
+        return new Access(v, columns, links, keys, metric, labels);
     }
 }

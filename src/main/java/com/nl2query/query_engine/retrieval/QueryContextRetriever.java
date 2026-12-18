@@ -6,6 +6,7 @@ import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.SqlValidator;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 import com.nl2query.query_engine.schema.SchemaLink;
+import com.nl2query.query_engine.schema.StudentPercentage;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -93,6 +94,12 @@ public class QueryContextRetriever {
                     selected.add(l.source());
                     selected.add(l.target());
                 }
+        }
+        if (access.percentage() && selected.containsAll(Set.of("academic.student", "academic.department",
+                StudentPercentage.TABLE)) && StudentPercentage.departmentSummary(question)
+                && access.joins().stream().anyMatch(link -> link.matches(StudentPercentage.TABLE,
+                        "student_id", "academic.student", "student_id"))) {
+            selected.remove("academic.enrollments");
         }
         var scoped = access.restrict(selected);
         if (chunks.stream().filter(c -> matches.contains(c.table())).map(Chunk::domain).distinct().count() > 1

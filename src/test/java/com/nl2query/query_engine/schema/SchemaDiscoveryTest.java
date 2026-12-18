@@ -65,8 +65,9 @@ class SchemaDiscoveryTest {
             var db = new JdbcTemplate(knowledge);
             var tx = new JdbcTransactionManager(knowledge);
             var config = mock(QueryEngineProperties.class);
-            when(config.provider()).thenReturn(new QueryEngineProperties.Provider(
-                    "", "", "fixture", "v1", 1536, "unused", null, null));
+            when(config.embedding()).thenReturn(new QueryEngineProperties.Embedding(
+                    QueryEngineProperties.Protocol.OPENAI_COMPATIBLE, "local", "", "fixture",
+                    java.time.Duration.ofSeconds(1), "v1", 1536, true, "", ""));
             when(config.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000));
             var retrieval = new QueryContextRetriever(
                     db, config, new SqlValidator(), mock(QueryAuditService.class));
@@ -100,6 +101,26 @@ class SchemaDiscoveryTest {
                     var report = sync.sync();
                     assertThat(sync.sync().unchanged()).isTrue();
                     var original = catalog.access(catalog.version());
+                    // Simulate an existing installation, then swap only the embedding model.
+                    var first = config.embedding();
+                    db.update("update schema_version set schema_fingerprint=? where status='ACTIVE'",
+                            SchemaIngestionService.hash(snapshot.toString() + first.identity()));
+                    when(config.embedding()).thenReturn(new QueryEngineProperties.Embedding(
+                            first.provider(), first.url(), "", "another-model", first.timeout(),
+                            "v1", first.dimensions(), true, "", ""));
+                    var second = new SchemaSynchronizationService(db, tx, discovery, vectors, config, new JsonMapper());
+                    var otherCatalog = new SchemaCatalogRepository(db, config);
+                    assertThatThrownBy(() -> retrieval.retrieve("Show invoices", fixture,
+                            otherCatalog.access(otherCatalog.version()), false)).isInstanceOf(ApiException.class);
+                    var indexed = second.sync();
+                    assertThat(indexed.schemaVersion()).isEqualTo(report.schemaVersion());
+                    assertThat(indexed.unchanged()).isFalse();
+                    assertThat(second.sync().unchanged()).isTrue();
+                    assertThat(sync.sync().unchanged()).isTrue();
+                    assertThat(retrieval.retrieve("Show invoices", fixture,
+                            otherCatalog.access(otherCatalog.version()), false).access().columns())
+                            .containsKey("billing.invoices");
+                    when(config.embedding()).thenReturn(first);
                     assertThat(original.primaryKey("billing.buyers")).contains("id");
                     assertThat(original.primaryKey("billing.invoices")).isEmpty();
                     assertThat(original.primaryKey("billing.pairs")).isEmpty();

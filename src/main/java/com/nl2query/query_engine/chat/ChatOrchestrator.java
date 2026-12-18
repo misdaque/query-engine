@@ -3,6 +3,7 @@ package com.nl2query.query_engine.chat;
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.cache.*;
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.common.QueryDiagnostics;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.*;
@@ -36,6 +37,7 @@ public class ChatOrchestrator {
     private final SqlGenerator generator;
     private final SqlValidator validator;
     private final QueryExecutor executor;
+    private final RationaleProvider rationales;
     private final QueryEngineProperties settings;
 
     public ChatOrchestrator(
@@ -49,6 +51,7 @@ public class ChatOrchestrator {
             SqlGenerator generator,
             SqlValidator validator,
             QueryExecutor executor,
+            RationaleProvider rationales,
             QueryEngineProperties settings) {
         this.sessions = sessions;
         this.history = history;
@@ -60,6 +63,7 @@ public class ChatOrchestrator {
         this.generator = generator;
         this.validator = validator;
         this.executor = executor;
+        this.rationales = rationales;
         this.settings = settings;
     }
 
@@ -81,7 +85,8 @@ public class ChatOrchestrator {
             UUID templateId,
             Double similarityScore,
             long latencyMs,
-            Map<String, Object> diagnostics) {}
+            Map<String, Object> diagnostics,
+            QueryExplanation explanation) {}
 
     public Response ask(String user, UUID session, String text, UUID parent, boolean readSemanticCache) {
         return process(user, session, text, parent, true, readSemanticCache);
@@ -92,25 +97,36 @@ public class ChatOrchestrator {
         return process("guest", UUID.randomUUID(), question, null, false, readSemanticCache);
     }
 
+    private static final class Trace {
+        String stage = "SESSION";
+        int attempts;
+        final List<String> failures = new ArrayList<>();
+
+        QueryDiagnostics snapshot(boolean failed) {
+            return new QueryDiagnostics(attempts, failures, failed ? stage : null);
+        }
+    }
+
     private Response process(
             String user, UUID session, String text, UUID parent, boolean useSession,
             boolean readSemanticCache) {
         long start = System.nanoTime();
         if (useSession) sessions.activity(user, session, "touch", null);
-        SqlPromptBuilder.Correction correction = null;
+        SqlGenerator.Correction correction = null;
         String question = text;
         if (parent != null) {
             var previous = history.get(parent, user);
             if (!previous.status().equals("SUCCESS") || previous.executed() == null)
                 throw ApiException.invalid();
             correction =
-                    new SqlPromptBuilder.Correction(
+                    new SqlGenerator.Correction(
                             previous.originalQuestion(), previous.executed().sql(), text);
             question = previous.originalQuestion() + "\nCorrection: " + text;
             if (question.length() > 2000) throw ApiException.invalid();
         }
         var version = catalog.version();
         UUID id = history.begin(user, session, question, parent, version);
+        var trace = new Trace();
         Response response;
         try {
             if (useSession) {
@@ -128,13 +144,18 @@ public class ChatOrchestrator {
                                 "timestamp",
                                 Instant.now()));
             }
+            trace.stage = "INTENT";
             guard.check(question);
+            trace.stage = "RETRIEVAL";
             response = run(id, parent, version, question, correction, start,
-                    readSemanticCache && settings.semanticCache().enabled());
+                    readSemanticCache && settings.semanticCache().enabled(), trace);
         } catch (RuntimeException failure) {
             ApiException problem =
                     failure instanceof ApiException p ? p : ApiException.unavailable("Query processing");
             problem.queryId = id;
+            if (failure instanceof SqlCandidateException candidate && trace.attempts == 0)
+                trace.failures.add(candidate.reason.name());
+            problem.diagnostics = trace.snapshot(true);
             history.fail(id, problem, elapsed(start));
             if (!useSession) throw problem;
             try {
@@ -192,9 +213,9 @@ public class ChatOrchestrator {
             UUID parent,
             SchemaCatalogRepository.Version version,
             String question,
-            SqlPromptBuilder.Correction correction,
+            SqlGenerator.Correction correction,
             long start,
-            boolean readCache) {
+            boolean readCache, Trace trace) {
         var diagnostics = new LinkedHashMap<String, Object>();
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
@@ -232,7 +253,7 @@ public class ChatOrchestrator {
             diagnostics.put("selectedTables", selected);
             diagnostics.put("generationAttempts", 0);
             if (!cache.active(hit, version)) throw stale();
-            executed = execute(hit.query(), version, selected, diagnostics);
+            executed = execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
             var context =
@@ -242,20 +263,24 @@ public class ChatOrchestrator {
             diagnostics.put("exampleCount", context.examples().size());
             executed = generateAndExecute(
                     question, context, parsed.map(EmployeeQueryParser.Match::query).orElse(null),
-                    correction, diagnostics);
+                    correction, diagnostics, trace);
         }
         var query = executed.query();
         var result = executed.result();
         UUID template = hit == null ? null : hit.templateId();
         Double score = hit == null ? null : hit.score();
+        trace.stage = "AUDIT";
+        diagnostics.put("validationFailures", List.copyOf(trace.failures));
         history.success(
                 id,
                 parent,
                 source,
                 template,
                 score,
-                hit == null ? settings.provider().model() : null,
+                hit == null ? settings.generation().model() : null,
                 query,
+                executed.explanation(),
+                trace.snapshot(false),
                 parsed.map(EmployeeQueryParser.Match::signature).orElse(Map.of()),
                 result.rows().size(),
                 (long) diagnostics.get("executionMs"),
@@ -274,27 +299,31 @@ public class ChatOrchestrator {
                 template,
                 score,
                 elapsed(start),
-                diagnostics);
+                diagnostics,
+                executed.explanation());
     }
 
-    private record Executed(ParameterizedQuery query, QueryExecutor.Result result) {}
+    private record Executed(ParameterizedQuery query, QueryExecutor.Result result, QueryExplanation explanation) {}
 
     // One shared budget covers malformed output, validation and correctable PostgreSQL errors.
     private Executed generateAndExecute(
             String question,
             QueryContextRetriever.Context context,
             ParameterizedQuery expected,
-            SqlPromptBuilder.Correction correction,
-            Map<String, Object> diagnostics) {
+            SqlGenerator.Correction correction,
+            Map<String, Object> diagnostics, Trace trace) {
         var feedback = new LinkedHashSet<SqlCandidateException.Reason>();
         for (int attempt = 1; ; attempt++) {
+            trace.stage = "GENERATION";
+            trace.attempts = attempt;
             diagnostics.put("generationAttempts", attempt);
             try {
                 var candidate = timed(diagnostics, "generationMs",
                         () -> generator.generate(question, context, expected, correction, feedback));
-                return execute(candidate, context.access().version(), context.access().columns().keySet(),
-                        diagnostics);
+                return execute(question, candidate, context.access().version(), context.access().columns().keySet(),
+                        diagnostics, trace);
             } catch (SqlCandidateException failure) {
+                trace.failures.add(failure.reason.name());
                 if (attempt > MAX_GENERATION_RETRIES) throw failure;
                 feedback.add(failure.reason);
                 diagnostics.put("retryReasons", feedback);
@@ -303,14 +332,32 @@ public class ChatOrchestrator {
     }
 
     private Executed execute(
-            ParameterizedQuery query,
+            String question,
+            SqlGenerator.Candidate candidate,
             SchemaCatalogRepository.Version version,
             Set<String> selected,
-            Map<String, Object> diagnostics) {
+            Map<String, Object> diagnostics, Trace trace) {
+        trace.stage = "VALIDATION";
         if (!version.equals(catalog.version())) throw stale();
+        var query = candidate.query();
         var validated = validator.validate(query, catalog.access(version).restrict(selected));
+        trace.stage = "EXECUTION";
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
-        return new Executed(query, result);
+        BusinessRationale rationale = null;
+        try {
+            rationale = rationales.rationale(question, query, candidate.rationale());
+        } catch (RuntimeException unavailable) {
+            diagnostics.put("rationaleUnavailable", true);
+        }
+        QueryExplanation explanation = null;
+        try {
+            explanation = QueryExplanationService.explain(
+                    validated, rationale, result.truncated(), result.rows().size());
+        } catch (RuntimeException failure) {
+            // Never retry a successful business query because a display feature failed.
+            diagnostics.put("explanationUnavailable", true);
+        }
+        return new Executed(query, result, explanation);
     }
 
     private static ApiException stale() {

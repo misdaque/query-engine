@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.execution.BusinessRationale;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
@@ -11,10 +12,18 @@ import java.util.Set;
  * correction into a parameterized query for validation.
  */
 public interface SqlGenerator {
-    ParameterizedQuery generate(
+    record Candidate(ParameterizedQuery query, BusinessRationale rationale) {}
+
+    /**
+     * Supplies the original question, previously executed SQL, and requested change for a
+     * refinement prompt.
+     */
+    public record Correction(String originalQuestion, String previousSql, String correction) {}
+
+    Candidate generate(
             String question,
             Context context,
             ParameterizedQuery expected,
-            SqlPromptBuilder.Correction correction,
+            Correction correction,
             Set<Reason> feedback);
 }

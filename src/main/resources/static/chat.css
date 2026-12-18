@@ -106,6 +106,12 @@ footer {font-size:12px; text-align:center; color:var(--quiet); padding:13px 12px
 .question {margin:0 0 22px auto; width:fit-content; max-width:88%; padding:11px 17px; border-radius:19px 19px 5px 19px; background:var(--side); white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px}
 .answer {display:flex; align-items:center; gap:9px; font-size:15px; font-weight:600; margin-bottom:12px; flex-wrap:wrap}
 .answer img {width:23px}
+.explanation {margin:0 0 16px; padding-left:14px; border-left:2px solid var(--rim); overflow-wrap:anywhere}
+.explanation p {margin:4px 0 8px}
+.explanation details {margin:0; color:var(--ink); font-size:14px}
+.explanation summary {font-weight:550}
+.explanation ul {padding-left:20px; margin:6px 0 0}
+.explanation li+li {margin-top:4px}
 .answer small,.hint {color:var(--dim); font-weight:400; font-size:12px}
 .waiting img {animation:pulse 1s infinite alternate}
 @keyframes pulse {to {opacity:.3}}

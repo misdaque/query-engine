@@ -40,13 +40,7 @@ public class SqlPromptBuilder {
                         .getContentAsString(StandardCharsets.UTF_8);
     }
 
-    /**
-     * Supplies the original question, previously executed SQL, and requested change for a
-     * refinement prompt.
-     */
-    public record Correction(String originalQuestion, String previousSql, String correction) {}
-
-    public String input(String question, Context context, ParameterizedQuery expected, Correction correction) {
+    public String input(String question, Context context, ParameterizedQuery expected, SqlGenerator.Correction correction) {
         var access = context.access();
         var data = new LinkedHashMap<String, Object>();
         data.put("schema", access.columns());

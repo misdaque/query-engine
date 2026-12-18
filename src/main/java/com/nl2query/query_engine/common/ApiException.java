@@ -10,6 +10,7 @@ public class ApiException extends RuntimeException {
     public final int status;
     public final String code;
     public UUID queryId;
+    public QueryDiagnostics diagnostics;
 
     public ApiException(int status, String code, String message) {
         super(message);

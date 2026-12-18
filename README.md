@@ -142,12 +142,51 @@ See [application.yml](src/main/resources/application.yml) for the defaults.
 | NL2SQL_DB_USER, NL2SQL_DB_PASSWORD | Knowledge database login, default user postgres |
 | NL2SQL_BUSINESS_USER, NL2SQL_BUSINESS_PASSWORD | Fall back to the knowledge login. Prefer a dedicated reader. |
 | NL2SQL_REDIS_HOST, NL2SQL_REDIS_PORT | localhost, 6379 |
-| NL2SQL_PROVIDER_URL | http://localhost:11434/v1 |
+| NL2SQL_EMBEDDING_MODEL | qwen3-embedding:4b |
+| NL2SQL_GENERATION_MODEL | qwen2.5-coder:7b |
+| NL2SQL_EMBEDDING_URL, NL2SQL_GENERATION_URL | Each defaults to http://localhost:11434/v1 |
+| NL2SQL_EMBEDDING_KEY, NL2SQL_GENERATION_KEY | Each defaults to the local placeholder `ollama` |
+| NL2SQL_GENERATION_PROFILE | STRUCTURED_JSON |
+| NL2SQL_EXPLANATION_MODE | INLINE |
 | NL2SQL_LLM_TEMPERATURE | SQL generation only. Defaults to `0.0` for local Ollama. Accepts `0` through `2`. |
 
-For a model that does not support custom temperature, set `NL2SQL_LLM_TEMPERATURE` to an empty string or remove `nl2sql.provider.temperature` from the active configuration. The client then omits the field. Restart after changes. Embeddings are unaffected.
+For a model that does not support custom temperature, set `NL2SQL_LLM_TEMPERATURE` to an empty string or remove `nl2sql.generation.temperature` from the active configuration. The client then omits the field. Restart after changes. Embeddings are unaffected.
 
 The provider receives approved schema metadata, questions, parameterized example SQL and explicit refinement context. The server returns business rows directly to the caller. History and Redis contain no result rows. Schema sync and generation use real provider requests and may incur charges.
+
+### Independent model settings
+
+Configure `nl2sql.embedding`, `nl2sql.generation` and, for a separate explanation model, `nl2sql.explanation.generator` independently. Each has a provider, URL, key, model and timeout. Use `OPENAI_COMPATIBLE` with an API base such as `http://localhost:11434/v1` or `OLLAMA` with the server root `http://localhost:11434`. Native Ollama accepts an empty key. Supply credentials through the environment. The old `nl2sql.provider.*` settings remain fallbacks for embedding and generation. Replace shared settings with per-role settings before splitting hosts.
+
+Select a generation profile by its input and output contract. Model names are passed through unchanged.
+
+| Profile | Model input | Accepted response |
+| --- | --- | --- |
+| `STRUCTURED_JSON` | Chat messages with approved schema metadata | Status, named SQL, typed parameters, clarification and optional rationale |
+| `GENERIC_SQL` | Chat messages with restricted PostgreSQL DDL | One literal SELECT |
+| `SQLCODER` | Text completion with question, restricted DDL and SQL prefix | One literal SELECT |
+
+Both SQL-only profiles accept plain SQL or one complete SQL code block and parse it with JSqlParser. After a format failure the SQLCoder profile can prefill `SELECT` and validate the complete response including that prefix. Java converts recognized comparisons, aggregate cutoffs and limits to typed bindings using the approved schema. The standard validator checks the resulting template again before execution. Unsupported expressions, extra statements and prose are rejected. The raw profiles recognize the exact signals `CLARIFICATION_REQUIRED` and `REJECTED` and ask about a missing metric for simple top/bottom requests. Clarification quality depends on the model and profile.
+
+For example, run a temporary SQLCoder configuration with an already installed model and the existing embedding index. These overrides last for one process.
+
+```sh
+java -jar target/query-engine-0.0.1-SNAPSHOT.jar \
+  --nl2sql.generation.provider=OLLAMA \
+  --nl2sql.generation.url=http://localhost:11434 \
+  --nl2sql.generation.model=sqlcoder:7b \
+  --nl2sql.generation.profile=SQLCODER \
+  --nl2sql.explanation.mode=SEPARATE_MODEL \
+  --nl2sql.semantic-cache.enabled=false
+```
+
+Changing only the SQL or explanation model needs no schema sync. Check `GET /api/v1/diagnostics` for the effective settings. Test answers against reference data before adopting a different model.
+
+**Embedding changes.** Keep `dimensions` equal to both database vector column widths. Set `send-dimensions: false` for a fixed-width API that rejects that request field. Returned vectors must still match the configured width. Changing the width requires a database and index migration. Set `question-prefix` and `document-prefix` for models that use different retrieval instructions. Increment `version` when the weights or preprocessing behind an existing name change.
+
+Restart and run `POST /api/v1/admin/schema/sync` after changing the embedding model, endpoint, protocol, revision, dimensions or input prefixes. The service stores a separate set of vectors for each identity under the same unchanged schema. It reuses compatible vectors on rollback. Existing approved question vectors stay scoped to their original identity. The new semantic cache starts empty and fills through five-star feedback. Schema sync does not send historical questions to a new provider. Recheck similarity thresholds when changing models.
+
+For a new protocol, add an adapter in `model` and register it in `ModelConfiguration`. For a new response format, pair its prompt and parser in a `SqlGenerationStrategy` registered in `GenerationConfiguration`. Compatible model swaps only require configuration.
 
 ## Chat UI
 
@@ -156,6 +195,30 @@ Open [Query Engine](http://localhost:8080/index.html) with the local Spring Boot
 The default demo user starts a Redis session on the first question. After a successful query, the next message refines that query. Close the follow-up label for an independent question, or select **Follow up** on an earlier result. When the model requests clarification, the page combines your answer with the unresolved question and submits it as a new request. Guest mode under **Demo user** skips sessions and follow-ups.
 
 **View SQL** shows the query, parameters and query ID. Recent chats and rows are kept in page memory and disappear on reload. The existing PostgreSQL audit records and Redis session retention still apply.
+
+### Business explanations
+
+**Why this approach** explains how the model interpreted the request and why the main choice fits it. By default, `qwen2.5-coder:7b` supplies this summary alongside the query in the same response. For example, when listing students with a qualifying score, checking for any match prevents several scores from producing several entries for the same student. **How the result was calculated** shows the actual filters, calculations, grouping, ordering and limits. A separate note flags results shortened by the server's row cap.
+
+Successful guest, session and refinement responses include an `explanation` object. A typical response includes the following fields.
+
+```json
+{
+  "explanation": {
+    "rationale": "I applied the salary cutoff to each employee because you asked who qualifies based on their own pay.",
+    "steps": [
+      "Start with Employee records.",
+      "Include records where salary is greater than 100,000.",
+      "Show employee ID, employee name."
+    ],
+    "limitations": []
+  }
+}
+```
+
+The default structured SQL generation call also requests a `rationale` with an `approach` code and short `why` text. The engine checks the code against the final validated JSqlParser statement and screens the wording for conflicting claims. These checks cannot prove every sentence or establish that the query matches the user's intent. Review the calculation details to confirm the interpretation. They come from the executed statement, catalog labels and current bindings. Result rows stay out of the model prompt.
+
+In `INLINE` mode, cache hits, raw SQL responses and missing or unsupported rationales show the calculation details directly. `DETERMINISTIC` always uses the SQL-derived details. `SEPARATE_MODEL` requests a short justification after successful execution, including cache hits. This sends the question and executed SQL template to the explanation endpoint. It omits result rows and the binding map. An explanation outage falls back to the verified steps without rerunning the query. The final explanation is saved in the execution's `query_history.query_signature` JSON alongside the existing signature and parameter types. GET `/api/v1/queries/{queryId}?userId=...` returns the saved explanation. No schema migration is needed. Older entries and executions where rendering failed can have a null explanation.
 
 ### Semantic cache reads
 
@@ -204,6 +267,36 @@ ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HT
 Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, ordering and the specific percentage expression. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected. Automatic reuse covers only the employee grammar. Stored Bangalore is the demo spelling for Bengaluru.
 
 On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+
+### Filtering calculated results
+
+Try “Show me the list of Students who scored more than 80% in Computer Science”. In the demo, Computer Science refers to the student's department unless a course or subject is explicitly requested. For overall department percentages, the engine links marks directly to students so historical scores without an enrollment still count. Divide the total earned by the total possible and multiply by 100. Exactly 80% is excluded.
+
+```sql
+SELECT s.student_id, s.student_name
+FROM academic.student s
+JOIN academic.department d ON s.department_id = d.department_id
+JOIN academic.marks m ON m.student_id = s.student_id
+WHERE d.department_name = :department
+GROUP BY s.student_id, s.student_name
+HAVING SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) > :threshold
+```
+
+Bind `department` to `Computer Science` as VARCHAR and `threshold` to 80 as NUMERIC. The validator permits `HAVING` after `GROUP BY` with approved aggregates or the approved student percentage, the same comparison operators as `WHERE`, and typed named parameters. Combine comparisons with `AND`. Repeat the expression in full. Aliases, subqueries, arbitrary formulas and literal cutoffs are rejected.
+
+| Calculation | Threshold type |
+| --- | --- |
+| COUNT, including distinct keys | BIGINT |
+| AVG, student percentage | NUMERIC |
+| SUM of int2 or int4 | BIGINT |
+| SUM of int8 or numeric | NUMERIC |
+| MIN or MAX | Same as the supported numeric, text or date field |
+
+### Diagnosing a rejected question
+
+Chat displays a specific message and the query ID. The error response and GET `/api/v1/queries/{queryId}?userId=...` include `diagnostics.generationAttempts`, `validationFailures` in order (including repeats and the final failed candidate), and `failureStage`. For example, `INTENT` with zero attempts means the input was blocked before generation. A model refusal stops in `GENERATION`. An unsupported group filter may finish in `VALIDATION` with `HAVING`. SQL errors during execution use `EXECUTION`. Successful history entries retain any preceding validation failures.
+
+The audit saves these diagnostics in the existing `query_signature` JSON and fixed rejection messages in `error_message`. Rejected SQL, raw model responses and database error details are omitted. No migration is needed. Older records lack these diagnostics.
 
 ### Choosing joins and subqueries
 

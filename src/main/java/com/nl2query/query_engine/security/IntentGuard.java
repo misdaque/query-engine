@@ -20,6 +20,8 @@ public class IntentGuard {
                         + " instructions|\\b(api key|credentials)\\b");
 
     public void check(String input) {
-        if (UNSAFE.matcher(input.replaceAll("\\s+", " ")).find()) throw ApiException.rejected();
+        if (UNSAFE.matcher(input.replaceAll("\\s+", " ")).find())
+            throw new ApiException(422, "REJECTED",
+                    "I can only read business data. Ask a question in plain language about records you want to view.");
     }
 }

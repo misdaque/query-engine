@@ -18,20 +18,24 @@ import java.util.*;
 public class EmbeddingService {
     private final Cache<String, String> questions =
             Caffeine.newBuilder().maximumSize(2000).expireAfterWrite(Duration.ofHours(24)).build();
-    private final QueryEngineProperties.Provider config;
+    private final QueryEngineProperties.Embedding config;
     private final EmbeddingProvider provider;
 
     public EmbeddingService(QueryEngineProperties settings, EmbeddingProvider provider) {
-        config = settings.provider();
+        config = settings.embedding();
         this.provider = provider;
     }
 
     public String question(String question) {
         return questions.get(
-                config.identity() + "\n" + question, key -> batch(List.of(question)).getFirst());
+                config.identity() + "\n" + question, key -> vectors(List.of(config.questionPrefix() + question)).getFirst());
     }
 
     public List<String> batch(List<String> input) {
+        return vectors(input.stream().map(text -> config.documentPrefix() + text).toList());
+    }
+
+    private List<String> vectors(List<String> input) {
         var vectors = provider.embed(input);
         if (vectors == null || vectors.size() != input.size())
             throw ApiException.unavailable("Embedding count");

@@ -84,10 +84,24 @@ public class SchemaController {
         } catch (RuntimeException e) {
             result.put("redis", false);
         }
-        result.put("embedding", config.provider().identity());
-        result.put("model", config.provider().model());
+        result.put("embedding", config.embedding().identity());
+        result.put("model", config.generation().model());
+        // Report the model actually responsible for the rationale, including shared calls.
+        if (config.explanation().mode() == QueryEngineProperties.ExplanationMode.INLINE
+                && config.generation().profile().jsonResponse) {
+            result.put("explanationModel", config.generation().model());
+            result.put("explanationProvider", config.generation().provider());
+        } else if (config.explanation().mode() == QueryEngineProperties.ExplanationMode.SEPARATE_MODEL) {
+            result.put("explanationModel", config.explanation().generator().model());
+            result.put("explanationProvider", config.explanation().generator().provider());
+        }
         result.put("semanticCacheReadsEnabled", config.semanticCache().enabled());
-        result.put("providerConfigured", config.provider().configured());
+        result.put("embeddingModel", config.embedding().model());
+        result.put("embeddingProvider", config.embedding().provider());
+        result.put("generationProvider", config.generation().provider());
+        result.put("generationProfile", config.generation().profile());
+        result.put("explanationMode", config.explanation().mode());
+        result.put("providerConfigured", config.embedding().configured() && config.generation().configured());
         return result;
     }
 }

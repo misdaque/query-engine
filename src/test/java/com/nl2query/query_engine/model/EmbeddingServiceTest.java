@@ -20,7 +20,11 @@ class EmbeddingServiceTest {
             new QueryEngineProperties(
                     null,
                     null,
-                    new QueryEngineProperties.Provider("", "", "test", "1", 2, "test", null, Duration.ofSeconds(1)),
+                    new QueryEngineProperties.Embedding(QueryEngineProperties.Protocol.OPENAI_COMPATIBLE,
+                            "", "", "test", Duration.ofSeconds(1), "1", 2, true, "", ""),
+                    new QueryEngineProperties.Generation(QueryEngineProperties.Protocol.OPENAI_COMPATIBLE,
+                            "", "", "test", Duration.ofSeconds(1), QueryEngineProperties.Profile.STRUCTURED_JSON, null, 100),
+                    null,
                     null,
                     null,
                     null,
@@ -53,8 +57,22 @@ class EmbeddingServiceTest {
 
     @Test
     void missingCredentials() {
-        var client = new OpenAiCompatibleClient(settings, new tools.jackson.databind.json.JsonMapper());
-        assertThatThrownBy(() -> client.embed(List.of("input"))).isInstanceOf(ApiException.class);
-        assertThatThrownBy(() -> client.generate("system", "question")).isInstanceOf(ApiException.class);
+        var client = new ModelConfiguration(new tools.jackson.databind.json.JsonMapper());
+        assertThatThrownBy(() -> client.embeddingProvider(settings).embed(List.of("input"))).isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> client.sqlGenerationProvider(settings).generate("system", "question")).isInstanceOf(ApiException.class);
+    }
+
+    @Test
+    void preservesTheLocalIndexAndIsolatesDifferentEmbeddingSpaces() {
+        var local = new QueryEngineProperties.Embedding(QueryEngineProperties.Protocol.OPENAI_COMPATIBLE,
+                "http://localhost:11434/v1", "key", "qwen3-embedding:4b", Duration.ofSeconds(1),
+                "v1", 1536, true, "", "");
+        assertThat(local.identity()).isEqualTo("qwen3-embedding:4b:v1:1536");
+        var other = new QueryEngineProperties.Embedding(local.provider(), "other", "private", local.model(),
+                local.timeout(), "v1", 1536, true, "", "");
+        var prefixed = new QueryEngineProperties.Embedding(local.provider(), "other", "private", local.model(),
+                local.timeout(), "v1", 1536, true, "query: ", "");
+        assertThat(other.identity()).isNotEqualTo(local.identity()).isNotEqualTo(prefixed.identity())
+                .doesNotContain("private").hasSizeLessThanOrEqualTo(100);
     }
 }
