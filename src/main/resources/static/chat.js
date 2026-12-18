@@ -135,18 +135,28 @@ function openChat(chat) {
 }
 
 function newChat() {
-  openChat({user, guest, turns: [], draft: '', parent: null, sessionId: null, busy: false});
+  openChat({user, guest, turns: [], draft: '', parent: null, replyTarget: null, sessionId: null, busy: false});
+}
+
+function setParent(chat, turn) {
+  chat.parent = turn;
+  // Keep the selected result available if the user switches back before sending.
+  if (turn) chat.replyTarget = turn;
 }
 
 function composer() {
   input.setCustomValidity('');
-  const parent = active.parent;
-  $('#context').hidden = !parent;
-  $('#context span').textContent = parent
-    ? (parent.clarify ? 'Clarifying: ' : 'Following up on: ') + parent.text : '';
-  $('#context button').disabled = active.busy;
+  const {parent, replyTarget} = active;
+  $('#context').hidden = !replyTarget;
+  $('#follow-up span').textContent = replyTarget?.clarify ? 'Clarify' : 'Follow-up';
+  $('#follow-up').setAttribute('aria-pressed', String(Boolean(parent)));
+  $('#new-question').setAttribute('aria-pressed', String(!parent));
+  $('#follow-up').disabled = $('#new-question').disabled = active.busy;
+  const note = $('#context-note');
+  note.textContent = parent ? '“' + parent.text + '”' : replyTarget ? 'Ignores earlier messages' : '';
+  note.title = parent?.question || '';
   input.placeholder = parent ? (parent.clarify ? 'Add the missing details…' : 'Ask a follow-up…')
-    : active.guest ? 'Ask a standalone question…' : 'Ask a question about your data…';
+    : active.guest ? 'Ask a standalone question…' : replyTarget ? 'Ask a new question…' : 'Ask a question about your data…';
   input.rows = active.turns.length ? 1 : 2;
   input.style.height = 'auto';
   input.style.height = input.scrollHeight + 'px';
@@ -154,7 +164,7 @@ function composer() {
 }
 
 function replyTo(turn) {
-  active.parent = turn;
+  setParent(active, turn);
   composer();
   input.focus();
 }
@@ -278,7 +288,7 @@ function message(turn) {
     waiting.classList.add('waiting');
     node.append(waiting);
   }
-  if (!active.guest && (turn.clarify || turn.result) && active.parent !== turn) {
+  if (!active.guest && (turn.clarify || turn.result)) {
     const reply = button(turn.clarify ? 'Clarify' : 'Follow up', () => replyTo(turn), 'reply');
     reply.disabled = active.busy;
     actions.prepend(reply);
@@ -316,7 +326,7 @@ async function submit(event) {
   const parent = chat.parent;
   const question = parent ? parent.question + (parent.clarify ? '\nClarification: ' : '\nCorrection: ') + text : text;
   if (question.length > 2000) {
-    input.setCustomValidity('The question and its follow-ups exceed 2,000 characters. Shorten your message or start a new chat.');
+    input.setCustomValidity('The question and its follow-ups exceed 2,000 characters. Shorten your message or select New question.');
     input.reportValidity();
     return;
   }
@@ -329,11 +339,11 @@ async function submit(event) {
   thread.scrollTop = thread.scrollHeight;
   try {
     turn.result = await run(chat, turn);
-    if (!chat.guest) chat.parent = turn;
+    if (!chat.guest) setParent(chat, turn);
   } catch (error) {
     turn.error = error;
     turn.clarify = error.code === 'CLARIFICATION_REQUIRED' && !chat.guest;
-    if (turn.clarify) chat.parent = turn;
+    if (turn.clarify) setParent(chat, turn);
     if (error.code === 'NOT_FOUND' && !chat.guest) {
       chat.sessionId = null;
       turn.error = new Error('The session or query expired. Edit and resend to open a new session.');
@@ -348,7 +358,8 @@ async function submit(event) {
 }
 
 $('#composer').onsubmit = submit;
-$('#context button').onclick = () => replyTo(null);
+$('#follow-up').onclick = () => replyTo(active.replyTarget);
+$('#new-question').onclick = () => replyTo(null);
 input.oninput = () => {
   active.draft = input.value;
   composer();
