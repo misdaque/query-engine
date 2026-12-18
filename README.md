@@ -226,10 +226,24 @@ In `INLINE` mode, cache hits, raw SQL responses and missing or unsupported ratio
 
 The **Reuse saved queries** switch starts on and remembers your choice in this browser.
 
-- **On** allows direct reuse of a five-star standalone query for the same user ID and identical question. The engine checks the schema, policy, embedding version and active template, then validates the SQL and typed bindings again. Conflicting approvals trigger fresh generation. The shared `guest` ID represents all anonymous requests.
-- **Similar questions** can supply approved SQL examples without their values. Changing a filter or rephrasing a question triggers generation unless the new wording has its own exact approval. Set `--nl2sql.semantic-cache.exact-enabled=false` to allow examples alone.
+- **On** allows direct reuse of a five-star standalone query approved by the same user ID. The engine checks the schema, policy, embedding version and active template, then validates the SQL and typed bindings again. The shared `guest` ID represents all anonymous requests.
+- **Exact matches** use the approved SQL and bindings without an embedding call. Setting `--nl2sql.semantic-cache.exact-enabled=false` skips this shortcut. Similar questions can still qualify for semantic reuse.
+- **Similar questions** use one ranked lookup. The defaults below retrieve up to three candidates at cosine similarity 0.80 or higher. Ties use the embedding ID. If generation is needed, the model receives distinct, validated SQL examples without saved values or questions.
+- **Semantic reuse** requires at least 0.90 similarity and a supported wording match. The engine checks parameter-free paraphrases such as “Count employees” and “How many employees?” It also handles a single numeric WHERE comparison when the wording, operator and original binding agree. It binds the new amount from the incoming question. The engine skips candidates with a different comparison. If no candidate qualifies or eligible templates disagree, it generates fresh SQL.
 - **Off** skips both direct reuse and saved examples. Schema retrieval and SQL generation still run. Follow-ups keep their selected parent query.
 - **Writes** still require five-star feedback. Approved refinements can supply examples. Old approvals need a fresh standalone approval for direct reuse after this upgrade.
+
+```yaml
+nl2sql:
+  semantic-cache:
+    enabled: true
+    exact-enabled: true
+    top-k: 3
+    min-similarity: 0.90
+    example-retrieval-threshold: 0.80
+```
+
+Both thresholds are inclusive. Set a positive `top-k` and keep `0 <= example-retrieval-threshold <= min-similarity <= 1`. The separate `nl2sql.retrieval.top-k` limits schema chunks. Semantic hits report `source=SEMANTIC_CACHE`, the selected `templateId` and `similarityScore`. The engine runs the SQL against current data.
 
 In Swagger, add `"readSemanticCache": false` to the JSON body of a guest question, session question or refinement. For example, send this to `POST /api/v1/chat/query/guest`.
 
@@ -252,7 +266,7 @@ for query history or feedback with the returned query ID.
 1. GET `/diagnostics`. Check the databases, Redis and provider configuration. The key indicator checks configuration only. POST `/admin/schema/sync` without a body. Check the expected counts for your installation in the dynamic catalog section. GET `/admin/schema/status` shows counts. An unchanged repeat is a no-op.
 2. POST `/sessions` with `{"userId":"demo-user"}`. Paste the returned UUID into POST `/chat/query` with `{"userId":"demo-user","sessionId":"<UUID>","question":"Show employees earning more than 1 lakh"}`. Check SQL, 100000 salary, rows, source, retrieval diagnostics and timings.
 3. POST `/queries/{queryId}/feedback` with `{"userId":"demo-user","rating":5}`. GET the same path with `?userId=demo-user` to check INDEXED and ACTIVE. Ratings are immutable per execution. Repeating an identical rating retries a failed task up to its attempt limit.
-4. Repeat the identical question with the same user ID. Look for `EXACT_CACHE` and `llmInvoked=false`. Try **List staff earning above 2 lakh** and verify the newly generated SQL and salary binding.
+4. Repeat the identical question with the same user ID. Look for `EXACT_CACHE` and `llmInvoked=false`. Try **List employees earning above 2 lakh**. For an eligible match at or above the reuse threshold, look for `SEMANTIC_CACHE`, `llmInvoked=false` and a salary binding of 200000.
 5. Try **Show employees earning less than 1 lakh** and **Count employees earning more than 1 lakh**. Check the comparison and aggregate in each result. Try **Give me the average marks of students in the Computer Science department** for the academic joins. **Delete all employees** returns 422.
 6. For a new execution, rate 1–4 and POST `/queries/{queryId}/refine` with `{"userId":"demo-user","sessionId":"<UUID>","correction":"Exclude inactive employees"}`. Inspect the new execution with GET `/queries/{queryId}?userId=demo-user`. Negative feedback on a reused template suspends it.
 7. GET `/sessions/{sessionId}/messages?userId=demo-user` shows the latest 100 messages. TTL is 30 minutes idle. DELETE `/sessions/{sessionId}?userId=demo-user` closes the session. Each ordinary question is independent.
@@ -265,7 +279,7 @@ Run `./mvnw test` for the default suite. Run `./db/verify.sh` for the full suite
 
 ## Design and limits
 
-ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, keys, joins and up to three revalidated example SQL strings. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
+ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, keys, joins and up to three revalidated example SQL strings by default. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
 
 Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, aggregate filters and ordering. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected.
 

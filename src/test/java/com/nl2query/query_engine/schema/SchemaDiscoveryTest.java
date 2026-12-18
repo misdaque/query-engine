@@ -70,6 +70,7 @@ class SchemaDiscoveryTest {
                     QueryEngineProperties.Protocol.OPENAI_COMPATIBLE, "local", "", "fixture",
                     java.time.Duration.ofSeconds(1), "v1", 1536, true, "", ""));
             when(config.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000));
+            when(config.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
             var retrieval = new QueryContextRetriever(
                     db, config, new SqlValidator(), mock(QueryAuditService.class));
             var catalog = new SchemaCatalogRepository(db, config);

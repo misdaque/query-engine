@@ -4,7 +4,9 @@ import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
+import com.nl2query.query_engine.execution.SemanticQueryMatcher;
 import com.nl2query.query_engine.execution.SqlValidator;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
 
@@ -14,7 +16,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.*;
 
-/** Only an identical standalone question can reuse bindings. Similarity is for examples only. */
+/** Exact hits restore approved bindings. Semantic hits require verified equivalence and fresh bindings. */
 @Service
 public class SqlTemplateCache {
     private final JdbcTemplate db;
@@ -32,7 +34,11 @@ public class SqlTemplateCache {
 
     public record Hit(UUID templateId, ParameterizedQuery query, Set<String> tables) {}
 
-    public record Search(Hit hit, String outcome) {
+    public record Search(Hit hit, String outcome, Double similarity) {
+        public Search(Hit hit, String outcome) {
+            this(hit, outcome, null);
+        }
+
         public static Search disabled() {
             return new Search(null, "DISABLED");
         }
@@ -41,7 +47,29 @@ public class SqlTemplateCache {
     private record Match(UUID template, UUID execution) {}
 
     public Search search(String user, String question, Access access) {
-        if (!config.enabled() || !config.exactEnabled()) return Search.disabled();
+        if (!config.enabled()) return Search.disabled();
+        if (!config.exactEnabled()) return new Search(null, "MISS");
+        return approved(user, question, access, null);
+    }
+
+    public Search searchSimilar(String user, String question, Context context) {
+        if (!config.enabled()) return Search.disabled();
+        Search best = new Search(null, "MISS");
+        for (var candidate : context.candidates()) {
+            if (!(candidate.similarity() >= config.minSimilarity()) || question.equals(candidate.question()))
+                continue;
+            // Embeddings are shared across users. Check this user's own approvals, including
+            // conflicting executions that may not appear in the top-k vector results.
+            var match = approved(user, candidate.question(), context.access(), question);
+            if (match.hit() == null || !candidate.templateId().equals(match.hit().templateId())
+                    || !candidate.sql().equals(match.hit().query().sql())) continue;
+            if (best.hit() != null && !best.hit().equals(match.hit())) return new Search(null, "AMBIGUOUS");
+            if (best.hit() == null) best = new Search(match.hit(), "SEMANTIC_MATCH", candidate.similarity());
+        }
+        return best;
+    }
+
+    private Search approved(String user, String question, Access access, String rebindFor) {
         var v = access.version();
         // The same template can serve many questions, users and values. Restore the user's
         // own approved execution. A second distinct SQL/binding pair makes reuse ambiguous.
@@ -70,6 +98,11 @@ public class SqlTemplateCache {
             if (query == null || !v.equals(source.version()) || !question.equals(source.originalQuestion()))
                 return new Search(null, "INCOMPATIBLE");
             var validated = validator.validate(query, access);
+            if (rebindFor != null) {
+                var rebound = SemanticQueryMatcher.rebind(question, rebindFor, validated);
+                if (rebound.isEmpty()) return new Search(null, "INCOMPATIBLE");
+                return new Search(new Hit(match.template(), rebound.get(), validated.tables()), "SEMANTIC_MATCH");
+            }
             return new Search(new Hit(match.template(), query, validated.tables()), "EXACT_MATCH");
         } catch (ApiException | tools.jackson.core.JacksonException invalid) {
             return new Search(null, "INCOMPATIBLE");

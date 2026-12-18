@@ -9,6 +9,8 @@ import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.StructuredResponseParser;
 import com.nl2query.query_engine.generation.SqlPromptBuilder;
 import com.nl2query.query_engine.model.*;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever.Candidate;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.schema.SchemaSynchronizationService;
 
@@ -112,6 +114,13 @@ class DemoIntegrationTest {
                                             text -> {
                                                 float[] v = new float[1536];
                                                 v[0] = 1;
+                                                if (text.endsWith("above 100000")) {
+                                                    v[0] = 4;
+                                                    v[1] = 3; // cosine similarity 0.80 to the original
+                                                } else if (text.endsWith("above 1 lakh")) {
+                                                    v[0] = 3;
+                                                    v[1] = 4; // 0.60
+                                                }
                                                 return v;
                                             })
                                     .toList();
@@ -259,6 +268,16 @@ class DemoIntegrationTest {
         // The anonymous guest cannot replay another user's approved bindings.
         assertThat(enabled.get("source").asString()).isEqualTo("LLM_GENERATED");
         assertThat(ask(original, 200).get("source").asString()).isEqualTo("EXACT_CACHE");
+        var rebound = ask("List employees earning above 200000", 200);
+        assertThat(rebound.get("source").asString()).isEqualTo("SEMANTIC_CACHE");
+        assertThat(rebound.get("templateId")).isEqualTo(feedback.get("templateId"));
+        assertThat(rebound.get("similarityScore").asDouble()).isEqualTo(1);
+        assertThat(rebound.at("/parameters/salary").asInt()).isEqualTo(200000);
+        assertThat(rebound.get("rowCount").asInt()).isOne();
+        assertThat(rebound.at("/diagnostics/llmInvoked").asBoolean()).isFalse();
+        assertThat(rebound.at("/diagnostics/generationAttempts").asInt()).isZero();
+        var audit = call("/api/v1/queries/" + rebound.get("queryId").asString() + "?userId=" + user, null, 200);
+        assertThat(audit.get("similarityScore").asDouble()).isEqualTo(1);
         var repeat = ask("List staff earning above 2 lakh", 200);
         assertThat(repeat.get("source").asString()).isEqualTo("LLM_GENERATED");
         assertThat(repeat.get("parameters").get("salary").asInt()).isEqualTo(200000);
@@ -266,6 +285,15 @@ class DemoIntegrationTest {
         assertThat(repeat.get("explanation").toString()).contains("200,000")
                 .doesNotContain("100,000");
         verify(provider, times(4)).generate(anyString(), anyString());
+        var example = ask("Show employees earning above 100000", 200);
+        assertThat(example.get("source").asString()).isEqualTo("LLM_GENERATED");
+        assertThat(example.at("/diagnostics/exampleCount").asInt()).isOne();
+        var below = ask("Show employees earning above 1 lakh", 200);
+        assertThat(below.get("source").asString()).isEqualTo("LLM_GENERATED");
+        assertThat(below.at("/diagnostics/exampleCount").asInt()).isZero();
+        var other = call("/api/v1/chat/query/guest",
+                Map.of("question", "List employees earning above 2 lakh"), 200);
+        assertThat(other.get("source").asString()).isEqualTo("LLM_GENERATED");
         assertThat(rate(repeat, 5).get("templateId")).isEqualTo(feedback.get("templateId"));
         assertThat(db.queryForObject("select acceptance_count from sql_templates", Integer.class))
                 .isEqualTo(2);
@@ -293,6 +321,18 @@ class DemoIntegrationTest {
                                 .asInt())
                 .isEqualTo(2);
         assertThat(less.get("diagnostics").get("exampleCount").asInt()).isOne();
+        var lowerId = UUID.fromString(rate(less, 5).get("templateId").asString());
+        var wrongOperator = new Candidate(exact.hit().templateId(), original, first.get("sql").asString(), 0.99);
+        var atThreshold = new Candidate(lowerId, "Show employees earning less than 1 lakh",
+                less.get("sql").asString(), 0.90);
+        var ranked = new Context(policy, List.of(), List.of(wrongOperator, atThreshold));
+        var lower = semantic.searchSimilar(user, "List employees earning below 200000", ranked);
+        assertThat(lower.similarity()).isEqualTo(0.90);
+        assertThat(lower.hit().templateId()).isEqualTo(lowerId);
+        assertThat(lower.hit().query().values().get("salary").toString()).isEqualTo("200000");
+        var justBelow = new Candidate(lowerId, atThreshold.question(), atThreshold.sql(), 0.89999);
+        assertThat(semantic.searchSimilar(user, "List employees earning below 200000",
+                new Context(policy, List.of(), List.of(justBelow))).hit()).isNull();
         var academic = ask("Average marks of students in the Computer Science department", 200);
         assertThat(academic.get("rows").get(0).get(0).asDouble()).isEqualTo(85);
         // A failed publication rolls back and the same feedback task can be retried.

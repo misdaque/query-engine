@@ -229,29 +229,39 @@ public class ChatOrchestrator {
             diagnostics.put("semanticSearchMs", 0L);
             search = SqlTemplateCache.Search.disabled();
         }
-        var hit = search.hit();
         diagnostics.put("semanticCandidates", List.of());
+        QueryContextRetriever.Context context;
+        if (search.hit() == null) {
+            String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
+            context = timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access, readCache));
+            diagnostics.put("selectedChunks", context.chunks());
+            diagnostics.put("semanticCandidates", context.candidates().stream()
+                    .map(c -> Map.of("templateId", c.templateId(), "similarity", c.similarity())).toList());
+            // A conflicting or invalid exact approval must still force fresh generation.
+            if (readCache && parent == null && "MISS".equals(search.outcome())) {
+                search = timed(diagnostics, "semanticSearchMs", () -> cache.searchSimilar(user, question, context));
+            }
+        } else {
+            context = null;
+            diagnostics.put("embeddingMs", 0L);
+        }
+        var hit = search.hit();
         diagnostics.put("cacheOutcome", search.outcome());
         diagnostics.put("equivalenceValidated", hit != null);
         diagnostics.put("llmInvoked", hit == null);
-        diagnostics.put("exampleCount", 0);
         String source;
         Executed executed;
         if (hit != null) {
-            source = "EXACT_CACHE";
+            source = search.similarity() == null ? "EXACT_CACHE" : "SEMANTIC_CACHE";
             var selected = hit.tables();
-            diagnostics.put("embeddingMs", 0L);
             diagnostics.put("selectedTables", selected);
             diagnostics.put("generationAttempts", 0);
+            diagnostics.put("exampleCount", 0);
             if (!cache.active(hit, version)) throw stale();
             executed = execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
-            String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
-            var context =
-                    timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access, readCache));
             diagnostics.put("selectedTables", context.access().columns().keySet());
-            diagnostics.put("selectedChunks", context.chunks());
             diagnostics.put("exampleCount", context.examples().size());
             executed = generateAndExecute(
                     question, context, correction, diagnostics, trace);
@@ -266,7 +276,7 @@ public class ChatOrchestrator {
                 parent,
                 source,
                 template,
-                null,
+                search.similarity(),
                 hit == null ? settings.generation().model() : null,
                 query,
                 executed.explanation(),
@@ -286,7 +296,7 @@ public class ChatOrchestrator {
                 result.truncated(),
                 version.schema(),
                 template,
-                null,
+                search.similarity(),
                 elapsed(start),
                 diagnostics,
                 executed.explanation());
