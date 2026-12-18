@@ -49,7 +49,7 @@ public class SqlPromptBuilder {
         data.put("question", question);
         var input = json.writeValueAsString(data);
         if (input.length() > budget)
-            throw new ApiException(422, "CLARIFICATION_REQUIRED", "Please narrow your question.");
+            throw ApiException.contextTooLarge();
         return input;
     }
 }

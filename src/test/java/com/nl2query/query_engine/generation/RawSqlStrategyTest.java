@@ -114,6 +114,20 @@ class RawSqlStrategyTest {
     }
 
     @Test
+    void rawRejectionKeepsItsCategoryDuringPrefilledRetries() {
+        var provider = mock(SqlGenerationProvider.class);
+        when(provider.generate(anyString(), endsWith("[SQL]SELECT")))
+                .thenReturn("REJECTED UNSUPPORTED_CALCULATION");
+        assertThatThrownBy(() -> new LlmSqlGenerator(strategy, provider)
+                .generate("Calculate a custom score", context, null, Set.of(SqlCandidateException.Reason.FORMAT)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.code).isEqualTo("REJECTED");
+                    assertThat(e.reasonCode).isEqualTo("MODEL_UNSUPPORTED_CALCULATION");
+                    assertThat(e.getMessage()).contains("underlying values");
+                });
+    }
+
+    @Test
     void unwrapsOnlyOneCompleteCodeBlock() {
         var fenced = "```sql\nSELECT id FROM academic.student WHERE id = 1;\n```";
         assertThat(parse(fenced).values()).containsEntry("id", 1);

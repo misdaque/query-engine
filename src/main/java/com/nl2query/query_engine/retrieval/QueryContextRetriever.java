@@ -107,7 +107,8 @@ public class QueryContextRetriever {
         if (chunks.stream().filter(c -> matches.contains(c.table())).map(Chunk::domain).distinct().count() > 1
                 && !connected(matches, scoped.joins()))
             throw new ApiException(
-                    422, "CLARIFICATION_REQUIRED", "Which business domain should be queried?");
+                    422, "CLARIFICATION_REQUIRED", "UNRELATED_DOMAINS",
+                    "I couldn't connect these business areas using the available relationships. Which area should I query first?");
         var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
         if (!includeExamples) return new Context(scoped, ids, List.of());
         var candidates =

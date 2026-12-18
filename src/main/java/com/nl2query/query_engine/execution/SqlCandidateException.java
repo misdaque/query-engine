@@ -37,20 +37,31 @@ public final class SqlCandidateException extends ApiException {
                 case LINK, LOOKUP -> "I couldn't connect the requested records. Try describing how they are related.";
                 case DISTINCT -> "I couldn't tell which records to count once. Specify what should be counted, such as people or transactions.";
                 case MULTIPLE_ROWS -> "Several records matched a lookup that needed one. Narrow the match or ask for all matches.";
-                case FORMAT -> "I couldn't interpret the generated answer. Please try again.";
-                case GRAMMAR, DATABASE -> "I couldn't build a supported calculation for this request. Try asking for one measure and its filters at a time.";
+                case FORMAT -> "The model returned an answer I couldn't read. Try asking one question at a time.";
+                case GRAMMAR -> "The model produced a query that failed the read-only query checks. Try asking for one measure and its filters.";
+                case DATABASE -> "The database couldn't run the generated query. Try simplifying the fields or grouping you requested.";
             };
         }
     }
 
     public final Reason reason;
 
+    // Preserve FORMAT retry handling, including the SQLCoder completion prefix.
+    public static SqlCandidateException emptyResponse() {
+        return new SqlCandidateException(Reason.FORMAT, 503, "INVALID_MODEL_OUTPUT", "EMPTY_RESPONSE",
+                "The model returned an empty answer. Try again or ask for one result at a time.");
+    }
+
     public SqlCandidateException(Reason reason) {
         this(reason, ApiException.rejected());
     }
 
     public SqlCandidateException(Reason reason, ApiException problem) {
-        super(problem.status, problem.code, reason.userMessage());
+        this(reason, problem.status, problem.code, reason.name(), reason.userMessage());
+    }
+
+    private SqlCandidateException(Reason reason, int status, String code, String reasonCode, String message) {
+        super(status, code, reasonCode, message);
         this.reason = reason;
     }
 }

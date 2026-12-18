@@ -52,20 +52,20 @@ public final class StructuredResponseParser {
             if (!node.isObject()) throw invalid();
             var fields = new HashSet<>(node.propertyNames());
             fields.remove("rationale");
+            String status = node.path("status").asString("");
+            if (status.equals("REJECTED")) fields.remove("reason");
             if (!fields.equals(Set.of("status", "sql", "parameters", "clarification"))
                     || !node.get("parameters").isArray()) throw invalid();
-            String status = node.get("status").asString("");
             if (!status.equals("SUCCESS")) {
                 if (!node.get("sql").isNull() || !node.get("parameters").isEmpty()) throw invalid();
                 if (status.equals("REJECTED"))
-                    throw new ApiException(422, "REJECTED",
-                            "I couldn't match this request to an available report. Try naming the records, measure and filters you want.");
+                    throw ModelRejection.rejected(node.path("reason").asString(""));
                 String question = node.get("clarification").asString("");
                 if (!status.equals("CLARIFICATION_REQUIRED")
                         || !node.get("clarification").isString()
                         || question.isBlank()
                         || question.length() > 300) throw invalid();
-                throw new ApiException(422, status, question);
+                throw new ApiException(422, status, "MODEL_NEEDS_DETAIL", question.strip());
             }
             if (!node.get("sql").isString() || !node.get("clarification").isNull()) throw invalid();
             var values = new HashMap<String, Object>();

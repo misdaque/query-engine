@@ -47,8 +47,11 @@ final class OpenAiCompatibleClient implements ModelClient {
         if (config.temperature() != null) body.put("temperature", config.temperature());
         var response = http.post(completion ? "/completions" : "/chat/completions", body);
         var choice = response.path("choices").path(0);
-        if (!"stop".equals(choice.path("finish_reason").asString("")))
-            throw ApiException.unavailable("Incomplete generation");
+        String reason = choice.path("finish_reason").asString("");
+        if (!"stop".equals(reason)) throw ModelClient.incomplete(reason);
+        if (!choice.path("message").path("refusal").asString("").isBlank())
+            throw new ApiException(422, "REJECTED", "PROVIDER_REFUSAL",
+                    "The model provider declined this request. Try asking for a specific business record or summary.");
         return (completion ? choice.path("text") : choice.path("message").path("content")).asString("");
     }
 }

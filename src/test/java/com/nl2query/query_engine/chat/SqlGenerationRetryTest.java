@@ -3,6 +3,10 @@ package com.nl2query.query_engine.chat;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.cache.SqlTemplateCache;
 import com.nl2query.query_engine.common.ApiException;
@@ -14,12 +18,14 @@ import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.security.IntentGuard;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 
 import java.util.*;
 
@@ -34,9 +40,13 @@ class SqlGenerationRetryTest {
     private final QueryContextRetriever retrieval = mock(QueryContextRetriever.class);
     private final RationaleProvider rationales = mock(RationaleProvider.class);
     private ChatOrchestrator chat;
+    private final Logger logger = (Logger) LoggerFactory.getLogger(ChatOrchestrator.class);
+    private final ListAppender<ILoggingEvent> events = new ListAppender<>();
 
     @BeforeEach
     void setup() {
+        events.start();
+        logger.addAppender(events);
         var catalog = mock(SchemaCatalogRepository.class);
         var version = new SchemaCatalogRepository.Version(1, 1, "test");
         var access = new SchemaCatalogRepository.Access(version,
@@ -59,6 +69,56 @@ class SqlGenerationRetryTest {
         chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
                 embeddings, cache, retrieval, new LlmSqlGenerator(new StructuredSqlStrategy(prompts), provider),
                 new SqlValidator(), executor, rationales, settings);
+    }
+
+    @AfterEach
+    void detachLogCapture() {
+        logger.detachAppender(events);
+        events.stop();
+    }
+
+    @Test
+    void logsOnlyTheExecutedTemplateAndSafeRetryDetails() {
+        var id = UUID.randomUUID();
+        when(history.begin(any(), any(), any(), isNull(), any())).thenReturn(id);
+        when(settings.generation()).thenReturn(mock(QueryEngineProperties.Generation.class));
+        when(provider.generate(anyString(), anyString())).thenReturn("rejected-private-text", """
+                {"status":"SUCCESS","sql":"SELECT student_name FROM academic.student WHERE student_name = :private_name LIMIT 873",
+                 "parameters":[{"name":"private_name","type":"VARCHAR","value":"private-value"}],"clarification":null}
+                """);
+        when(executor.execute(any())).thenReturn(new QueryExecutor.Result(
+                List.of("student_name"), List.of(List.of("private-result")), false));
+        chat.askAsGuest(QUESTION, true);
+        assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage).satisfiesExactly(
+                retry -> assertThat(retry).contains("Query retry", id.toString(), "reason=FORMAT")
+                        .doesNotContain("private", QUESTION),
+                executed -> assertThat(executed).contains("Query executed", id.toString(), "source=LLM_GENERATED",
+                        "SELECT student_name FROM academic.student WHERE student_name = ? LIMIT ?")
+                        .doesNotContain("private", QUESTION, "LIMIT 873"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"MISSING_RELATIONSHIP,MODEL_MISSING_RELATIONSHIP,connect",
+            "untrusted-private-reason,MODEL_UNSPECIFIED,without giving a reason"})
+    void onlyKnownModelReasonsReachTheUserAndLog(String reason, String expectedCode, String message) {
+        when(provider.generate(anyString(), anyString())).thenReturn("""
+                {"status":"REJECTED","reason":"%s","sql":null,"parameters":[],"clarification":null}
+                """.formatted(reason));
+        assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true)).isInstanceOf(ApiException.class)
+                .hasMessageContaining(message).hasMessageNotContaining("private");
+        assertThat(events.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
+                .contains("stage=GENERATION", "code=REJECTED", "reason=" + expectedCode)
+                .doesNotContain("private", QUESTION));
+        verifyNoInteractions(executor);
+    }
+
+    @Test
+    void emptyAnswerExplainsFailureAfterRetries() {
+        when(provider.generate(anyString(), anyString())).thenReturn(" ");
+        assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true)).isInstanceOf(ApiException.class)
+                .hasMessageContaining("empty answer");
+        verify(provider, times(4)).generate(anyString(), anyString());
+        verifyNoInteractions(executor);
     }
 
     @ParameterizedTest
@@ -111,6 +171,9 @@ class SqlGenerationRetryTest {
         assertThat(prompts.getValue()).contains("Hardcoded string literals", "Preserve the original user intent")
                 .doesNotContain("private-value");
         verify(history).fail(any(), any(), anyLong());
+        assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
+                .allSatisfy(line -> assertThat(line).doesNotContain("private-value", "SELECT", QUESTION))
+                .last().asString().contains("stage=VALIDATION", "reason=LITERAL", "attempts=4");
         verifyNoInteractions(executor);
     }
 
@@ -132,6 +195,8 @@ class SqlGenerationRetryTest {
                     assertThat(e.diagnostics.validationFailures()).isEmpty();
                 });
         verify(provider).generate(anyString(), anyString());
+        assertThat(events.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
+                .doesNotContain("Which student?", QUESTION));
         verifyNoInteractions(executor);
     }
 

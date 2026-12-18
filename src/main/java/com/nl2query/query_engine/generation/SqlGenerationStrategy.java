@@ -16,7 +16,7 @@ public interface SqlGenerationStrategy {
         public String complete(String continuation) {
             if (prefix.isEmpty() || continuation == null || continuation.isBlank()) return continuation;
             String output = continuation.strip();
-            if (output.equals("CLARIFICATION_REQUIRED") || output.equals("REJECTED")
+            if (output.equals("CLARIFICATION_REQUIRED") || output.equals("REJECTED") || output.startsWith("REJECTED ")
                     || output.regionMatches(true, 0, prefix, 0, prefix.length())) return output;
             return prefix + " " + output;
         }

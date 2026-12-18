@@ -166,7 +166,7 @@ Select a generation profile by its input and output contract. Model names are pa
 | `GENERIC_SQL` | Chat messages with restricted PostgreSQL DDL | One literal SELECT |
 | `SQLCODER` | Text completion with question, restricted DDL and SQL prefix | One literal SELECT |
 
-Both SQL-only profiles accept plain SQL or one complete SQL code block and parse it with JSqlParser. After a format failure the SQLCoder profile can prefill `SELECT` and validate the complete response including that prefix. Java converts recognized comparisons, aggregate cutoffs and limits to typed bindings using the approved schema. The standard validator checks the resulting template again before execution. Unsupported expressions, extra statements and prose are rejected. The raw profiles recognize the exact signals `CLARIFICATION_REQUIRED` and `REJECTED` and ask about a missing metric for simple top/bottom requests. Clarification quality depends on the model and profile.
+Both SQL-only profiles accept plain SQL or one complete SQL code block and parse it with JSqlParser. After a format failure the SQLCoder profile can prefill `SELECT` and validate the complete response including that prefix. Java converts recognized comparisons, aggregate cutoffs and limits to typed bindings using the approved schema. The standard validator checks the resulting template again before execution. Unsupported expressions, extra statements and prose are rejected. The raw profiles recognize `CLARIFICATION_REQUIRED` and `REJECTED` with an optional rejection code and ask about a missing metric for simple top/bottom requests. Clarification quality depends on the model and profile.
 
 For example, run a temporary SQLCoder configuration with an already installed model and the existing embedding index. These overrides last for one process.
 
@@ -308,7 +308,11 @@ Bind `score` as NUMERIC. The validator permits `HAVING` after `GROUP BY` with su
 | SUM of int8 or numeric | NUMERIC |
 | MIN or MAX | Same as the supported numeric, text or date field |
 
-### Diagnosing a rejected question
+### Query logs and rejection messages
+
+Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. These events omit question text, result rows, parameter values, rejected SQL and model responses. The separate `query_history` audit still stores questions and successful bindings for replay.
+
+For a refusal, the structured model can send a `reason` field and SQL-only models can return a code after `REJECTED`. The application maps `MISSING_DATA`, `MISSING_RELATIONSHIP`, `UNSUPPORTED_CALCULATION`, `READ_ONLY` and `OUT_OF_SCOPE` to guidance in chat. If the reason is absent or unknown, chat explains that the model declined without a specific reason.
 
 Chat displays a specific message and the query ID. The error response and GET `/api/v1/queries/{queryId}?userId=...` include `diagnostics.generationAttempts`, `validationFailures` in order (including repeats and the final failed candidate), and `failureStage`. For example, `INTENT` with zero attempts means the input was blocked before generation. A model refusal stops in `GENERATION`. An unsupported group filter may finish in `VALIDATION` with `HAVING`. SQL errors during execution use `EXECUTION`. Successful history entries retain any preceding validation failures.
 

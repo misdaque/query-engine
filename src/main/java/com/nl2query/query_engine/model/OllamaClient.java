@@ -45,8 +45,9 @@ final class OllamaClient implements ModelClient {
             if (config.profile().jsonResponse) body.put("format", "json");
         }
         var result = http.post(completion ? "/api/generate" : "/api/chat", body);
-        if (!result.path("done").asBoolean(false) || !"stop".equals(result.path("done_reason").asString("")))
-            throw ApiException.unavailable("Incomplete generation");
+        String reason = result.path("done_reason").asString("");
+        if (!result.path("done").asBoolean(false) || !"stop".equals(reason))
+            throw ModelClient.incomplete(reason);
         return (completion ? result.path("response") : result.path("message").path("content")).asString("");
     }
 }

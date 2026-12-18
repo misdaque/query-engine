@@ -39,15 +39,24 @@ final class ModelHttpClient {
             var response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 429) throw limitError(path, response);
             if (response.statusCode() != 200)
-                throw ApiException.unavailable("Model provider (HTTP " + response.statusCode() + ")");
+                throw new ApiException(503, "UNAVAILABLE", "PROVIDER_HTTP_" + response.statusCode(),
+                        "The model service returned HTTP " + response.statusCode() + ". Please retry or contact the service administrator.");
             return json.readTree(response.body());
+        } catch (HttpTimeoutException e) {
+            throw new ApiException(503, "UNAVAILABLE", "PROVIDER_TIMEOUT",
+                    "The model service took too long to respond. Please try again or ask a shorter question.");
+        } catch (tools.jackson.core.JacksonException e) {
+            throw new ApiException(503, "UNAVAILABLE", "PROVIDER_INVALID_RESPONSE",
+                    "The model service returned an unreadable response. Please try again.");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw ApiException.unavailable("Model provider");
+            throw new ApiException(503, "UNAVAILABLE", "PROVIDER_INTERRUPTED",
+                    "The request to the model service was interrupted. Please try again.");
         } catch (ApiException p) {
             throw p;
         } catch (Exception e) {
-            throw ApiException.unavailable("Model provider");
+            throw new ApiException(503, "UNAVAILABLE", "PROVIDER_UNAVAILABLE",
+                    "I couldn't reach the model service. Please try again when the service is available.");
         }
     }
 
