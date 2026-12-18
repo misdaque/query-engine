@@ -59,12 +59,18 @@
       <section id="thread" role="log" aria-label="Conversation" aria-live="polite"></section>
       <div id="controls">
         <form id="composer">
-          <div id="context" hidden><svg><use href="#reply"/></svg><span></span><button class="icon" type="button" aria-label="Ask independently" title="Ask independently"><svg><use href="#close"/></svg></button></div>
-          <textarea id="question" rows="2" maxlength="2000" aria-label="Question" placeholder="Ask a question about your data…" required></textarea>
+          <div id="context" hidden>
+            <div class="question-mode" role="group" aria-label="Question type">
+              <button id="follow-up" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#reply"/></svg><span>Follow-up</span></button>
+              <button id="new-question" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#plus"/></svg>New question</button>
+            </div>
+            <span id="context-note"></span>
+          </div>
+          <textarea id="question" rows="2" maxlength="2000" aria-label="Question" aria-describedby="context-note" placeholder="Ask a question about your data…" required></textarea>
           <div class="tools">
             <span id="model"><svg><use href="#spark"/></svg><span>Local model</span></span>
             <label class="cache-toggle" title="Turn off to generate fresh SQL. Five-star feedback still saves approved queries.">
-              Semantic cache reads
+              Reuse saved queries
               <input id="cache-reads" type="checkbox" role="switch" checked aria-describedby="cache-note">
             </label>
             <button id="send" aria-label="Send question" title="Send question (Enter)" disabled><svg><use href="#up"/></svg></button>
@@ -72,9 +78,9 @@
           <p id="cache-note" hidden>Each question uses RAG and the LLM. Five-star feedback still saves SQL.</p>
         </form>
         <section id="suggestions" aria-label="Suggested questions">
-          <button><svg><use href="#users"/></svg><svg><use href="#diagonal"/></svg><span>Show employees earning more than 1 lakh</span></button>
-          <button><svg><use href="#cap"/></svg><svg><use href="#diagonal"/></svg><span>List all students by name</span></button>
-          <button><svg><use href="#building"/></svg><svg><use href="#diagonal"/></svg><span>List all academic departments</span></button>
+          <button><svg><use href="#users"/></svg><svg><use href="#diagonal"/></svg><span>List records from [table]</span></button>
+          <button><svg><use href="#cap"/></svg><svg><use href="#diagonal"/></svg><span>Count records in [table]</span></button>
+          <button><svg><use href="#building"/></svg><svg><use href="#diagonal"/></svg><span>Group [table] by [column] and count records</span></button>
         </section>
       </div>
     </div>

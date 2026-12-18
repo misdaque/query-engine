@@ -2,7 +2,6 @@ package com.nl2query.query_engine.feedback;
 
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.audit.QueryAuditService.Execution;
-import com.nl2query.query_engine.cache.EmployeeQueryParser;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.SqlValidator;
 import com.nl2query.query_engine.model.EmbeddingService;
@@ -95,7 +94,8 @@ public class FeedbackService {
             throw new ApiException(409, "STALE", "Execution belongs to a previous version.");
         var state = tx.execute(status -> register(record, user, rating, comment));
         if (rating == 5 && !state.status().equals("INDEXED")) index(record, state.feedbackId());
-        return get(queryId, user);
+        var result = get(queryId, user);
+        return result;
     }
 
     private State register(Execution record, String user, int rating, String comment) {
@@ -200,21 +200,21 @@ public class FeedbackService {
     private void publish(Execution record, String vector) {
         var q = record.executed();
         var v = record.version();
-        var match =
-                EmployeeQueryParser.extract(record.originalQuestion()).filter(m -> m.query().equals(q));
-        String signature =
-                json.writeValueAsString(
-                        match.map(EmployeeQueryParser.Match::signature).orElse(Map.of()));
+        boolean standalone = record.parentQueryId() == null;
+        String signature = json.writeValueAsString(QueryAuditService.reuseSignature(record.parentQueryId()));
         String types = json.writeValueAsString(q.types());
-        String state = match.isPresent() ? "ACTIVE" : "EXAMPLE_ONLY";
+        String state = standalone ? "ACTIVE" : "EXAMPLE_ONLY";
         UUID template =
                 db.queryForObject(
                         """
                         insert into sql_templates(sql_template,query_signature,parameter_schema,schema_version,policy_version,status,acceptance_count)
                         values (?,cast(? as jsonb),cast(? as jsonb),?,?,?,1)
                         on conflict(schema_version,policy_version,sql_template) do update
-                        set acceptance_count=sql_templates.acceptance_count+1,updated_at=now()
-                        where sql_templates.status=excluded.status and sql_templates.query_signature=excluded.query_signature
+                        set acceptance_count=sql_templates.acceptance_count+1,updated_at=now(),
+                            status=case when excluded.status='ACTIVE' then 'ACTIVE' else sql_templates.status end,
+                            query_signature=case when excluded.status='ACTIVE' then excluded.query_signature
+                                                 else sql_templates.query_signature end
+                        where sql_templates.status in ('ACTIVE','EXAMPLE_ONLY')
                           and sql_templates.parameter_schema=excluded.parameter_schema
                         returning template_id
                         """,

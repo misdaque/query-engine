@@ -1,0 +1,128 @@
+{"case":"H1","arm":"A","attempt":1,"promptTokens":1972,"completionTokens":52,"ms":6257,"referenceRows":1,"sql":"SELECT COUNT(employee_id) FROM hr.employee123","values":{},"rows":1,"status":"MATCH"}
+{"case":"H1","arm":"B","attempt":1,"promptTokens":1301,"completionTokens":51,"ms":4507,"referenceRows":1,"status":"FORMAT"}
+{"case":"H1","arm":"B","attempt":2,"promptTokens":1361,"completionTokens":51,"ms":2770,"referenceRows":1,"status":"FORMAT"}
+{"case":"H1","arm":"B","attempt":3,"promptTokens":1361,"completionTokens":51,"ms":2029,"referenceRows":1,"status":"FORMAT"}
+{"case":"H1","arm":"B","attempt":4,"promptTokens":1361,"completionTokens":51,"ms":2015,"referenceRows":1,"status":"FORMAT"}
+{"case":"H1","arm":"D","attempt":1,"promptTokens":1407,"completionTokens":81,"ms":4133,"referenceRows":1,"sql":"SELECT COUNT(employee_id) AS employee_count FROM hr.employee123","values":{},"rows":1,"status":"MATCH"}
+{"case":"H1","arm":"C","attempt":1,"promptTokens":1384,"completionTokens":57,"ms":2556,"referenceRows":1,"sql":"SELECT COUNT(employee_id) FROM hr.employee123","values":{},"rows":1,"status":"MATCH"}
+{"case":"E1","arm":"B","attempt":1,"promptTokens":1415,"completionTokens":146,"ms":6699,"referenceRows":3,"status":"LITERAL"}
+{"case":"E1","arm":"B","attempt":2,"promptTokens":1475,"completionTokens":146,"ms":6882,"referenceRows":3,"status":"LITERAL"}
+{"case":"E1","arm":"B","attempt":3,"promptTokens":1475,"completionTokens":201,"ms":7968,"referenceRows":3,"status":"LINK"}
+{"case":"E1","arm":"B","attempt":4,"promptTokens":1488,"completionTokens":44,"ms":2735,"referenceRows":3,"status":"CLARIFICATION_REQUIRED","clarification":"Which specific department or course should be considered for the Computer Science subject?"}
+{"case":"E1","arm":"C","attempt":1,"promptTokens":1531,"completionTokens":146,"ms":6929,"referenceRows":3,"status":"LITERAL"}
+{"case":"E1","arm":"C","attempt":2,"promptTokens":1591,"completionTokens":52,"ms":3305,"referenceRows":3,"status":"CLARIFICATION_REQUIRED","clarification":"Which metric should be used to rank students? (e.g., average marks, total marks, etc.)"}
+{"case":"E1","arm":"A","attempt":1,"promptTokens":2114,"completionTokens":170,"ms":7762,"referenceRows":3,"sql":"SELECT s.student_id, s.student_name FROM academic.student s INNER JOIN academic.department d ON s.department_id = d.department_id INNER JOIN academic.marks m ON m.student_id = s.student_id WHERE d.department_name = :department GROUP BY s.student_id, s.student_name HAVING SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) > :threshold","values":{"threshold":80,"department":"Computer Science"},"rows":3,"status":"MATCH"}
+{"case":"E1","arm":"D","attempt":1,"promptTokens":1611,"completionTokens":43,"ms":3049,"referenceRows":3,"status":"CLARIFICATION_REQUIRED","clarification":"Which specific course or subject within Computer Science are you interested in?"}
+{"case":"S1","arm":"C","attempt":1,"promptTokens":1324,"completionTokens":59,"ms":3184,"referenceRows":4,"sql":"SELECT status ,  COUNT(*) FROM sales.orders GROUP BY status","values":{},"rows":4,"status":"MATCH"}
+{"case":"S1","arm":"D","attempt":1,"promptTokens":1346,"completionTokens":59,"ms":2552,"referenceRows":4,"sql":"SELECT status ,  COUNT(*) FROM sales.orders GROUP BY status","values":{},"rows":4,"status":"MATCH"}
+{"case":"S1","arm":"B","attempt":1,"promptTokens":1227,"completionTokens":59,"ms":2576,"referenceRows":4,"sql":"SELECT status ,  COUNT(*) FROM sales.orders GROUP BY status","values":{},"rows":4,"status":"MATCH"}
+{"case":"S1","arm":"A","attempt":1,"promptTokens":1898,"completionTokens":60,"ms":2923,"referenceRows":4,"sql":"SELECT status, COUNT(order_id) FROM sales.orders GROUP BY status","values":{},"rows":4,"status":"MATCH"}
+{"case":"L1","arm":"D","attempt":1,"promptTokens":1323,"completionTokens":54,"ms":2887,"referenceRows":5,"sql":"SELECT genre, COUNT(*) FROM library.books GROUP BY genre","values":{},"rows":5,"status":"MATCH"}
+{"case":"L1","arm":"A","attempt":1,"promptTokens":1901,"completionTokens":61,"ms":3047,"referenceRows":5,"sql":"SELECT genre, COUNT(*) FROM library.books GROUP BY genre","values":{},"rows":5,"status":"MATCH"}
+{"case":"L1","arm":"C","attempt":1,"promptTokens":1323,"completionTokens":54,"ms":2137,"referenceRows":5,"sql":"SELECT genre, COUNT(*) FROM library.books GROUP BY genre","values":{},"rows":5,"status":"MATCH"}
+{"case":"L1","arm":"B","attempt":1,"promptTokens":1230,"completionTokens":54,"ms":2265,"referenceRows":5,"sql":"SELECT genre, COUNT(*) FROM library.books GROUP BY genre","values":{},"rows":5,"status":"MATCH"}
+{"case":"H2","arm":"A","attempt":1,"promptTokens":1985,"completionTokens":110,"ms":5128,"referenceRows":25,"sql":"SELECT employee_id, employee_name FROM hr.employee123 WHERE salary > :salary","values":{"salary":150000},"rows":25,"status":"MATCH"}
+{"case":"H2","arm":"B","attempt":1,"promptTokens":1314,"completionTokens":111,"ms":5105,"referenceRows":25,"sql":"SELECT e.employee_id, e.employee_name FROM hr.employee123 e WHERE e.salary > :amount","values":{"amount":150000},"rows":25,"status":"MATCH"}
+{"case":"H2","arm":"D","attempt":1,"promptTokens":1420,"completionTokens":111,"ms":4796,"referenceRows":25,"sql":"SELECT e.employee_id, e.employee_name FROM hr.employee123 e WHERE e.salary > :amount","values":{"amount":150000},"rows":25,"status":"MATCH"}
+{"case":"H2","arm":"C","attempt":1,"promptTokens":1397,"completionTokens":111,"ms":4491,"referenceRows":25,"sql":"SELECT e.employee_id, e.employee_name FROM hr.employee123 e WHERE e.salary > :amount","values":{"amount":150000},"rows":25,"status":"MATCH"}
+{"case":"E2","arm":"B","attempt":1,"promptTokens":1407,"completionTokens":105,"ms":5274,"referenceRows":1,"status":"LITERAL"}
+{"case":"E2","arm":"B","attempt":2,"promptTokens":1467,"completionTokens":82,"ms":4425,"referenceRows":1,"status":"FORMAT"}
+{"case":"E2","arm":"B","attempt":3,"promptTokens":1488,"completionTokens":82,"ms":4440,"referenceRows":1,"status":"FORMAT"}
+{"case":"E2","arm":"B","attempt":4,"promptTokens":1488,"completionTokens":82,"ms":3317,"referenceRows":1,"status":"FORMAT"}
+{"case":"E2","arm":"C","attempt":1,"promptTokens":1523,"completionTokens":105,"ms":5872,"referenceRows":1,"status":"LITERAL"}
+{"case":"E2","arm":"C","attempt":2,"promptTokens":1583,"completionTokens":115,"ms":5915,"referenceRows":1,"status":"FORMAT"}
+{"case":"E2","arm":"C","attempt":3,"promptTokens":1604,"completionTokens":133,"ms":6843,"referenceRows":1,"sql":"SELECT COUNT(DISTINCT student_id) AS student_count FROM academic.student WHERE department_id = (SELECT department_id FROM academic.department WHERE department_name = :department_name)","values":{"department_name":"CS"},"rows":1,"status":"MISMATCH"}
+{"case":"E2","arm":"A","attempt":1,"promptTokens":2106,"completionTokens":101,"ms":5200,"referenceRows":1,"sql":"SELECT COUNT(DISTINCT student_id) FROM academic.student s INNER JOIN academic.department d ON s.department_id = d.department_id WHERE d.department_name = :department","values":{"department":"Computer Science"},"rows":1,"status":"MATCH"}
+{"case":"E2","arm":"D","attempt":1,"promptTokens":1603,"completionTokens":99,"ms":5434,"referenceRows":1,"status":"LITERAL"}
+{"case":"E2","arm":"D","attempt":2,"promptTokens":1663,"completionTokens":92,"ms":5340,"referenceRows":1,"status":"LITERAL"}
+{"case":"E2","arm":"D","attempt":3,"promptTokens":1663,"completionTokens":92,"ms":3729,"referenceRows":1,"status":"LITERAL"}
+{"case":"E2","arm":"D","attempt":4,"promptTokens":1663,"completionTokens":92,"ms":3665,"referenceRows":1,"status":"LITERAL"}
+{"case":"S2","arm":"C","attempt":1,"promptTokens":1323,"completionTokens":78,"ms":4540,"referenceRows":1,"status":"LITERAL"}
+{"case":"S2","arm":"C","attempt":2,"promptTokens":1383,"completionTokens":69,"ms":4019,"referenceRows":1,"sql":"SELECT COUNT(DISTINCT customer_id) FROM sales.orders WHERE status = :status","values":{"status":"Delivered"},"rows":1,"status":"MISMATCH"}
+{"case":"S2","arm":"D","attempt":1,"promptTokens":1345,"completionTokens":82,"ms":4179,"referenceRows":1,"status":"LITERAL"}
+{"case":"S2","arm":"D","attempt":2,"promptTokens":1405,"completionTokens":73,"ms":5017,"referenceRows":1,"sql":"SELECT COUNT(DISTINCT customer_id) FROM sales.orders WHERE status = :status","values":{"status":"DELIVERED"},"rows":1,"status":"MATCH"}
+{"case":"S2","arm":"B","attempt":1,"promptTokens":1226,"completionTokens":81,"ms":3960,"referenceRows":1,"status":"LITERAL"}
+{"case":"S2","arm":"B","attempt":2,"promptTokens":1286,"completionTokens":81,"ms":4325,"referenceRows":1,"status":"LITERAL"}
+{"case":"S2","arm":"B","attempt":3,"promptTokens":1286,"completionTokens":81,"ms":3419,"referenceRows":1,"status":"LITERAL"}
+{"case":"S2","arm":"B","attempt":4,"promptTokens":1286,"completionTokens":81,"ms":3364,"referenceRows":1,"status":"LITERAL"}
+{"case":"S2","arm":"A","attempt":1,"promptTokens":1897,"completionTokens":78,"ms":4391,"referenceRows":1,"sql":"SELECT COUNT(DISTINCT customer_id) FROM sales.orders WHERE status = :status","values":{"status":"Delivered"},"rows":1,"status":"MISMATCH"}
+{"case":"L2","arm":"D","attempt":1,"promptTokens":1322,"completionTokens":77,"ms":4236,"referenceRows":5,"sql":"SELECT branch_name, COUNT(*) FROM library.branches AS b JOIN library.loans AS l ON b.branch_id = l.branch_id GROUP BY branch_name","values":{},"rows":5,"status":"MATCH"}
+{"case":"L2","arm":"A","attempt":1,"promptTokens":1900,"completionTokens":86,"ms":4700,"referenceRows":5,"sql":"SELECT b.branch_name, COUNT(l.loan_id) AS number_of_loans FROM library.branches b INNER JOIN library.loans l ON b.branch_id = l.branch_id GROUP BY b.branch_name","values":{},"rows":5,"status":"MATCH"}
+{"case":"L2","arm":"C","attempt":1,"promptTokens":1322,"completionTokens":77,"ms":3654,"referenceRows":5,"sql":"SELECT branch_name, COUNT(*) FROM library.branches AS b JOIN library.loans AS l ON b.branch_id = l.branch_id GROUP BY branch_name","values":{},"rows":5,"status":"MATCH"}
+{"case":"L2","arm":"B","attempt":1,"promptTokens":1229,"completionTokens":75,"ms":4627,"referenceRows":5,"status":"FORMAT"}
+{"case":"L2","arm":"B","attempt":2,"promptTokens":1289,"completionTokens":80,"ms":4519,"referenceRows":5,"sql":"SELECT branch_name, COUNT(*) AS loan_count FROM library.branches AS b JOIN library.loans AS l ON b.branch_id = l.branch_id GROUP BY branch_name","values":{},"rows":5,"status":"MATCH"}
+{"case":"H3","arm":"A","attempt":1,"promptTokens":1982,"completionTokens":71,"ms":4070,"referenceRows":12,"sql":"SELECT employee_id, employee_name FROM hr.employee123 WHERE location = :location","values":{"location":"Bengaluru"},"rows":0,"status":"MISMATCH"}
+{"case":"H3","arm":"B","attempt":1,"promptTokens":1311,"completionTokens":109,"ms":5918,"referenceRows":12,"sql":"SELECT e.employee_id, e.employee_name FROM hr.employee123 e WHERE e.location = :location","values":{"location":"Bengaluru"},"rows":0,"status":"MISMATCH"}
+{"case":"H3","arm":"D","attempt":1,"promptTokens":1417,"completionTokens":112,"ms":5774,"referenceRows":12,"sql":"SELECT employee_id, employee_name FROM hr.employee123 WHERE location = :city","values":{"city":"Bengaluru"},"rows":0,"status":"MISMATCH"}
+{"case":"H3","arm":"C","attempt":1,"promptTokens":1394,"completionTokens":109,"ms":5182,"referenceRows":12,"sql":"SELECT e.employee_id, e.employee_name FROM hr.employee123 e WHERE e.location = :location","values":{"location":"Bengaluru"},"rows":0,"status":"MISMATCH"}
+{"case":"E3","arm":"B","attempt":1,"promptTokens":1421,"completionTokens":124,"ms":7131,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"B","attempt":2,"promptTokens":1481,"completionTokens":99,"ms":7043,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"B","attempt":3,"promptTokens":1481,"completionTokens":99,"ms":5433,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"B","attempt":4,"promptTokens":1481,"completionTokens":99,"ms":5597,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"C","attempt":1,"promptTokens":1537,"completionTokens":125,"ms":8971,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"C","attempt":2,"promptTokens":1597,"completionTokens":99,"ms":7341,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"C","attempt":3,"promptTokens":1597,"completionTokens":99,"ms":4873,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"C","attempt":4,"promptTokens":1597,"completionTokens":99,"ms":4471,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"A","attempt":1,"promptTokens":2120,"completionTokens":93,"ms":5598,"referenceRows":119,"sql":"SELECT student_id, student_name FROM academic.student WHERE student_id IN (SELECT student_id FROM academic.marks WHERE marks_obtained > :score)","values":{"score":85},"rows":119,"status":"MATCH"}
+{"case":"E3","arm":"D","attempt":1,"promptTokens":1617,"completionTokens":122,"ms":7137,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"D","attempt":2,"promptTokens":1677,"completionTokens":120,"ms":7297,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"D","attempt":3,"promptTokens":1677,"completionTokens":120,"ms":5602,"referenceRows":119,"status":"BINDING"}
+{"case":"E3","arm":"D","attempt":4,"promptTokens":1677,"completionTokens":120,"ms":5831,"referenceRows":119,"status":"BINDING"}
+{"case":"S3","arm":"C","attempt":1,"promptTokens":1321,"completionTokens":94,"ms":5308,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"C","attempt":2,"promptTokens":1381,"completionTokens":94,"ms":5623,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"C","attempt":3,"promptTokens":1381,"completionTokens":94,"ms":4414,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"C","attempt":4,"promptTokens":1381,"completionTokens":94,"ms":4875,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"D","attempt":1,"promptTokens":1343,"completionTokens":82,"ms":4905,"referenceRows":1,"status":"FORMAT"}
+{"case":"S3","arm":"D","attempt":2,"promptTokens":1403,"completionTokens":82,"ms":5495,"referenceRows":1,"status":"FORMAT"}
+{"case":"S3","arm":"D","attempt":3,"promptTokens":1403,"completionTokens":82,"ms":3931,"referenceRows":1,"status":"FORMAT"}
+{"case":"S3","arm":"D","attempt":4,"promptTokens":1403,"completionTokens":82,"ms":4577,"referenceRows":1,"status":"FORMAT"}
+{"case":"S3","arm":"B","attempt":1,"promptTokens":1224,"completionTokens":95,"ms":5090,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"B","attempt":2,"promptTokens":1284,"completionTokens":88,"ms":5419,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"B","attempt":3,"promptTokens":1284,"completionTokens":88,"ms":4472,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"B","attempt":4,"promptTokens":1284,"completionTokens":88,"ms":4300,"referenceRows":1,"status":"LITERAL"}
+{"case":"S3","arm":"A","attempt":1,"promptTokens":1895,"completionTokens":85,"ms":5105,"referenceRows":1,"sql":"SELECT SUM(line_total) AS total_sales_value FROM sales.order_items WHERE order_id IN (SELECT order_id FROM sales.orders WHERE status = :status)","values":{"status":"Delivered"},"rows":1,"status":"MISMATCH"}
+{"case":"E4","arm":"D","attempt":1,"promptTokens":1610,"completionTokens":162,"ms":10194,"referenceRows":20,"status":"LITERAL"}
+{"case":"E4","arm":"D","attempt":2,"promptTokens":1670,"completionTokens":47,"ms":4225,"referenceRows":20,"status":"CLARIFICATION_REQUIRED","clarification":"Which metric should be used to rank the students? Overall percentage or course-specific scores?"}
+{"case":"E4","arm":"A","attempt":1,"promptTokens":2113,"completionTokens":36,"ms":3169,"referenceRows":20,"status":"CLARIFICATION_REQUIRED","clarification":"Which semester does 'Natural Language Processing' occur in 2026?"}
+{"case":"E4","arm":"C","attempt":1,"promptTokens":1530,"completionTokens":157,"ms":9860,"referenceRows":20,"status":"LITERAL"}
+{"case":"E4","arm":"C","attempt":2,"promptTokens":1590,"completionTokens":214,"ms":12895,"referenceRows":20,"status":"BINDING"}
+{"case":"E4","arm":"C","attempt":3,"promptTokens":1611,"completionTokens":159,"ms":9672,"referenceRows":20,"status":"LITERAL"}
+{"case":"E4","arm":"C","attempt":4,"promptTokens":1611,"completionTokens":159,"ms":8247,"referenceRows":20,"status":"LITERAL"}
+{"case":"E4","arm":"B","attempt":1,"promptTokens":1414,"completionTokens":161,"ms":9400,"referenceRows":20,"status":"LITERAL"}
+{"case":"E4","arm":"B","attempt":2,"promptTokens":1474,"completionTokens":214,"ms":12234,"referenceRows":20,"status":"BINDING"}
+{"case":"E4","arm":"B","attempt":3,"promptTokens":1495,"completionTokens":214,"ms":12121,"referenceRows":20,"status":"BINDING"}
+{"case":"E4","arm":"B","attempt":4,"promptTokens":1495,"completionTokens":214,"ms":11251,"referenceRows":20,"status":"BINDING"}
+{"case":"H4","arm":"A","attempt":1,"promptTokens":1979,"completionTokens":67,"ms":4419,"referenceRows":5,"sql":"SELECT e.location, AVG(e.salary) AS average_salary FROM hr.employee123 e GROUP BY e.location","values":{},"rows":5,"status":"MATCH"}
+{"case":"H4","arm":"B","attempt":1,"promptTokens":1308,"completionTokens":96,"ms":5846,"referenceRows":5,"sql":"SELECT e.location, AVG(e.salary) AS average_salary FROM hr.employee123 e JOIN hr.payslips p ON e.employee_id = p.employee_id GROUP BY e.location","values":{},"rows":5,"status":"MATCH"}
+{"case":"H4","arm":"D","attempt":1,"promptTokens":1414,"completionTokens":88,"ms":4817,"referenceRows":5,"sql":"SELECT e.location, AVG(e.salary) AS average_salary FROM hr.employee123 e GROUP BY e.location","values":{},"rows":5,"status":"MATCH"}
+{"case":"H4","arm":"C","attempt":1,"promptTokens":1391,"completionTokens":88,"ms":4792,"referenceRows":5,"sql":"SELECT e.location, AVG(e.salary) AS average_salary FROM hr.employee123 e GROUP BY e.location","values":{},"rows":5,"status":"MATCH"}
+{"case":"E5","arm":"B","attempt":1,"promptTokens":1422,"completionTokens":172,"ms":10196,"referenceRows":2,"status":"LITERAL"}
+{"case":"E5","arm":"B","attempt":2,"promptTokens":1482,"completionTokens":229,"ms":13750,"referenceRows":2,"status":"LINK"}
+{"case":"E5","arm":"B","attempt":3,"promptTokens":1495,"completionTokens":229,"ms":13909,"referenceRows":2,"status":"LINK"}
+{"case":"E5","arm":"B","attempt":4,"promptTokens":1495,"completionTokens":229,"ms":12192,"referenceRows":2,"status":"LINK"}
+{"case":"E5","arm":"C","attempt":1,"promptTokens":1538,"completionTokens":172,"ms":11058,"referenceRows":2,"status":"LITERAL"}
+{"case":"E5","arm":"C","attempt":2,"promptTokens":1598,"completionTokens":172,"ms":10782,"referenceRows":2,"status":"GRAMMAR"}
+{"case":"E5","arm":"C","attempt":3,"promptTokens":1616,"completionTokens":172,"ms":10878,"referenceRows":2,"status":"LITERAL"}
+{"case":"E5","arm":"C","attempt":4,"promptTokens":1616,"completionTokens":172,"ms":9101,"referenceRows":2,"status":"LITERAL"}
+{"case":"E5","arm":"A","attempt":1,"promptTokens":2121,"completionTokens":187,"ms":11453,"referenceRows":2,"sql":"SELECT s.student_id, s.student_name FROM academic.student s INNER JOIN academic.department d ON s.department_id = d.department_id INNER JOIN academic.enrollments e ON s.student_id = e.student_id INNER JOIN academic.marks m ON e.enrollment_id = m.enrollment_id WHERE d.department_name = :department GROUP BY s.student_id, s.student_name HAVING SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) >= :threshold","values":{"threshold":90,"department":"Computer Science"},"rows":0,"status":"MISMATCH"}
+{"case":"E5","arm":"D","attempt":1,"promptTokens":1618,"completionTokens":147,"ms":10071,"referenceRows":2,"status":"LITERAL"}
+{"case":"E5","arm":"D","attempt":2,"promptTokens":1678,"completionTokens":163,"ms":11052,"referenceRows":2,"status":"LITERAL"}
+{"case":"E5","arm":"D","attempt":3,"promptTokens":1678,"completionTokens":163,"ms":9680,"referenceRows":2,"status":"LITERAL"}
+{"case":"E5","arm":"D","attempt":4,"promptTokens":1678,"completionTokens":163,"ms":9147,"referenceRows":2,"status":"LITERAL"}
+{"case":"S4","arm":"C","attempt":1,"promptTokens":1326,"completionTokens":96,"ms":6064,"referenceRows":220,"status":"BINDING"}
+{"case":"S4","arm":"C","attempt":2,"promptTokens":1386,"completionTokens":79,"ms":5825,"referenceRows":220,"status":"FORMAT"}
+{"case":"S4","arm":"C","attempt":3,"promptTokens":1407,"completionTokens":122,"ms":7550,"referenceRows":220,"status":"BINDING"}
+{"case":"S4","arm":"C","attempt":4,"promptTokens":1407,"completionTokens":122,"ms":6603,"referenceRows":220,"status":"BINDING"}
+{"case":"S4","arm":"D","attempt":1,"promptTokens":1348,"completionTokens":102,"ms":6484,"referenceRows":220,"status":"LITERAL"}
+{"case":"S4","arm":"D","attempt":2,"promptTokens":1408,"completionTokens":81,"ms":5948,"referenceRows":220,"status":"LITERAL"}
+{"case":"S4","arm":"D","attempt":3,"promptTokens":1408,"completionTokens":81,"ms":4404,"referenceRows":220,"status":"LITERAL"}
+{"case":"S4","arm":"D","attempt":4,"promptTokens":1408,"completionTokens":81,"ms":4282,"referenceRows":220,"status":"LITERAL"}
+{"case":"S4","arm":"B","attempt":1,"promptTokens":1229,"completionTokens":93,"ms":5788,"referenceRows":220,"status":"BINDING"}
+{"case":"S4","arm":"B","attempt":2,"promptTokens":1289,"completionTokens":67,"ms":4569,"referenceRows":220,"status":"FORMAT"}
+{"case":"S4","arm":"B","attempt":3,"promptTokens":1310,"completionTokens":71,"ms":4835,"referenceRows":220,"status":"BINDING"}
+{"case":"S4","arm":"B","attempt":4,"promptTokens":1310,"completionTokens":71,"ms":3806,"referenceRows":220,"status":"BINDING"}
+{"case":"S4","arm":"A","attempt":1,"promptTokens":1900,"completionTokens":94,"ms":6176,"referenceRows":220,"sql":"SELECT customer_id, COUNT(order_id) AS order_count FROM sales.orders GROUP BY customer_id HAVING COUNT(order_id) >= :threshold","values":{"threshold":6},"rows":220,"status":"MATCH"}
+{"case":"E6","arm":"D","attempt":1,"promptTokens":1600,"completionTokens":37,"ms":3593,"referenceRows":0,"status":"CLARIFICATION_REQUIRED","clarification":"Which metric should be used to rank the students? Overall percentage or course-specific scores?"}
+{"case":"E6","arm":"A","attempt":1,"promptTokens":2103,"completionTokens":42,"ms":3764,"referenceRows":0,"status":"CLARIFICATION_REQUIRED","clarification":"Which metric should be used to rank the students? (e.g., total marks, average marks, etc.)"}
+{"case":"E6","arm":"C","attempt":1,"promptTokens":1520,"completionTokens":43,"ms":2868,"referenceRows":0,"status":"CLARIFICATION_REQUIRED","clarification":"Which metric should be used to rank the students? (e.g., total marks, number of courses, etc.)"}
+{"case":"E6","arm":"B","attempt":1,"promptTokens":1404,"completionTokens":43,"ms":2473,"referenceRows":0,"status":"CLARIFICATION_REQUIRED","clarification":"Which metric should be used to rank the students? (e.g., total marks, number of courses, etc.)"}

@@ -67,6 +67,7 @@ async function api(path, data) {
     const error = new Error(result?.message || 'The query service is unavailable. Check the connection and try again.');
     error.code = result?.code;
     error.queryId = result?.queryId;
+    error.diagnostics = result?.diagnostics;
     throw error;
   }
   return result;
@@ -135,18 +136,28 @@ function openChat(chat) {
 }
 
 function newChat() {
-  openChat({user, guest, turns: [], draft: '', parent: null, sessionId: null, busy: false});
+  openChat({user, guest, turns: [], draft: '', parent: null, replyTarget: null, sessionId: null, busy: false});
+}
+
+function setParent(chat, turn) {
+  chat.parent = turn;
+  // Keep the selected result available if the user switches back before sending.
+  if (turn) chat.replyTarget = turn;
 }
 
 function composer() {
   input.setCustomValidity('');
-  const parent = active.parent;
-  $('#context').hidden = !parent;
-  $('#context span').textContent = parent
-    ? (parent.clarify ? 'Clarifying: ' : 'Following up on: ') + parent.text : '';
-  $('#context button').disabled = active.busy;
+  const {parent, replyTarget} = active;
+  $('#context').hidden = !replyTarget;
+  $('#follow-up span').textContent = replyTarget?.clarify ? 'Clarify' : 'Follow-up';
+  $('#follow-up').setAttribute('aria-pressed', String(Boolean(parent)));
+  $('#new-question').setAttribute('aria-pressed', String(!parent));
+  $('#follow-up').disabled = $('#new-question').disabled = active.busy;
+  const note = $('#context-note');
+  note.textContent = parent ? '“' + parent.text + '”' : replyTarget ? 'Ignores earlier messages' : '';
+  note.title = parent?.question || '';
   input.placeholder = parent ? (parent.clarify ? 'Add the missing details…' : 'Ask a follow-up…')
-    : active.guest ? 'Ask a standalone question…' : 'Ask a question about your data…';
+    : active.guest ? 'Ask a standalone question…' : replyTarget ? 'Ask a new question…' : 'Ask a question about your data…';
   input.rows = active.turns.length ? 1 : 2;
   input.style.height = 'auto';
   input.style.height = input.scrollHeight + 'px';
@@ -154,19 +165,56 @@ function composer() {
 }
 
 function replyTo(turn) {
-  active.parent = turn;
+  setParent(active, turn);
   composer();
   input.focus();
 }
 
-function heading(title, subtitle) {
+function heading(title, subtitle, usage) {
   const node = el('div', null, 'answer');
   const logo = el('img');
   logo.src = 'mark.svg';
   logo.alt = '';
   node.append(logo, title);
   if (subtitle) node.append(el('small', subtitle));
+  if (usage) node.append(usageView(usage));
   return node;
+}
+
+function usageView(usage) {
+  const details = el('details', null, 'usage');
+  const format = value => value == null ? 'Unknown' : value.toLocaleString();
+  const label = usage.totalTokens == null
+    ? (usage.measurement === 'PARTIAL' ? 'Partial token usage' : 'Token usage unavailable')
+    : format(usage.totalTokens) + (usage.totalTokens === 1 ? ' token' : ' tokens');
+  details.append(el('summary', label));
+  const labels = {
+    QUESTION_EMBEDDING: 'Question embedding',
+    SQL_GENERATION: 'SQL generation',
+    QUERY_EXPLANATION: 'Explanation'
+  };
+  const rows = [];
+  if (usage.embeddingCache !== 'MISS') {
+    const status = usage.embeddingCache === 'HIT' ? 'cached vector' : 'skipped';
+    rows.push(['Question embedding · ' + status, '—', 0, 0, 0]);
+  }
+  let attempt = 0;
+  for (const call of usage.calls) {
+    const counts = call.usage;
+    let stage = labels[call.operation] || call.operation;
+    if (call.operation === 'SQL_GENERATION' && usage.generation.attempts > 1) {
+      stage += ' · attempt ' + (++attempt);
+    }
+    rows.push([stage, call.model, format(counts.inputTokens), format(counts.outputTokens),
+      format(counts.totalTokens)]);
+  }
+  if (!usage.generation.attempts) rows.push(['SQL generation · skipped', '—', 0, 0, 0]);
+  rows.push(['Total', '', format(usage.totalInputTokens), format(usage.totalOutputTokens), format(usage.totalTokens)]);
+  details.append(dataTable({columns: ['Operation', 'Model', 'Input', 'Output', 'Total'], rows}));
+  if (usage.totalTokens == null) {
+    details.append(el('p', 'The provider did not report all counts. The total is unknown.', 'hint'));
+  }
+  return details;
 }
 
 function dataTable(result) {
@@ -181,6 +229,22 @@ function dataTable(result) {
   }
   wrap.append(table);
   return wrap;
+}
+
+function explanationView(explanation) {
+  const section = el('section', null, 'explanation');
+  const {rationale, steps, limitations} = explanation;
+  if (rationale) {
+    section.append(el('strong', 'Why this approach'), el('p', rationale));
+  }
+  const details = el('details');
+  details.open = !rationale;
+  const list = el('ul');
+  steps.forEach(step => list.append(el('li', step)));
+  details.append(el('summary', 'How the result was calculated'), list);
+  section.append(details);
+  limitations.forEach(note => section.append(el('p', note, 'notice')));
+  return section;
 }
 
 function sqlView(result) {
@@ -234,7 +298,9 @@ function message(turn) {
   node.append(el('p', turn.text, 'question'));
   const actions = el('div', null, 'actions');
   if (turn.error) {
-    node.append(heading(turn.clarify ? 'One more detail' : 'Couldn’t run this question'));
+    const needsDetail = turn.error.code === 'CLARIFICATION_REQUIRED';
+    node.append(heading(needsDetail ? 'One more detail' : 'Couldn’t answer this question',
+      null, turn.error.diagnostics?.tokenUsage));
     node.append(el('p', turn.error.message, 'notice'));
     if (turn.error.queryId) node.append(el('p', 'Query ID: ' + turn.error.queryId, 'hint'));
     const edit = button('Edit question', () => {
@@ -249,7 +315,8 @@ function message(turn) {
       SEMANTIC_CACHE:'Semantic cache', EXACT_CACHE:'Exact cache'};
     const count = r.rowCount + (r.rowCount === 1 ? ' row' : ' rows') + (r.truncated ? ' · Truncated' : '');
     const time = r.latencyMs < 1000 ? r.latencyMs + ' ms' : (r.latencyMs / 1000).toFixed(2) + ' s';
-    node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time));
+    node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time, r.diagnostics?.tokenUsage));
+    if (r.explanation) node.append(explanationView(r.explanation));
     node.append(r.rowCount ? dataTable(r) : el('p', 'No matching rows. Try changing the filters.'));
     if (turn.parent?.result?.sql === r.sql && JSON.stringify(turn.parent.result.parameters) === JSON.stringify(r.parameters)) {
       node.append(el('p', 'The SQL and parameters are unchanged. Check whether the model applied your correction.', 'notice'));
@@ -261,7 +328,7 @@ function message(turn) {
     waiting.classList.add('waiting');
     node.append(waiting);
   }
-  if (!active.guest && (turn.clarify || turn.result) && active.parent !== turn) {
+  if (!active.guest && (turn.clarify || turn.result)) {
     const reply = button(turn.clarify ? 'Clarify' : 'Follow up', () => replyTo(turn), 'reply');
     reply.disabled = active.busy;
     actions.prepend(reply);
@@ -299,7 +366,7 @@ async function submit(event) {
   const parent = chat.parent;
   const question = parent ? parent.question + (parent.clarify ? '\nClarification: ' : '\nCorrection: ') + text : text;
   if (question.length > 2000) {
-    input.setCustomValidity('The question and its follow-ups exceed 2,000 characters. Shorten your message or start a new chat.');
+    input.setCustomValidity('The question and its follow-ups exceed 2,000 characters. Shorten your message or select New question.');
     input.reportValidity();
     return;
   }
@@ -312,14 +379,11 @@ async function submit(event) {
   thread.scrollTop = thread.scrollHeight;
   try {
     turn.result = await run(chat, turn);
-    if (!chat.guest) chat.parent = turn;
+    if (!chat.guest) setParent(chat, turn);
   } catch (error) {
     turn.error = error;
-    if (error.code === 'REJECTED') {
-      turn.error = new Error('The request or generated SQL was rejected. Try naming the fields and filters you want to read.');
-    }
     turn.clarify = error.code === 'CLARIFICATION_REQUIRED' && !chat.guest;
-    if (turn.clarify) chat.parent = turn;
+    if (turn.clarify) setParent(chat, turn);
     if (error.code === 'NOT_FOUND' && !chat.guest) {
       chat.sessionId = null;
       turn.error = new Error('The session or query expired. Edit and resend to open a new session.');
@@ -334,7 +398,8 @@ async function submit(event) {
 }
 
 $('#composer').onsubmit = submit;
-$('#context button').onclick = () => replyTo(null);
+$('#follow-up').onclick = () => replyTo(active.replyTarget);
+$('#new-question').onclick = () => replyTo(null);
 input.oninput = () => {
   active.draft = input.value;
   composer();
@@ -350,6 +415,8 @@ for (const item of document.querySelectorAll('#suggestions button')) {
     input.value = item.textContent;
     input.oninput();
     input.focus();
+    const slot = input.value.indexOf('[table]');
+    if (slot >= 0) input.setSelectionRange(slot, slot + '[table]'.length);
   };
 }
 $('#new').onclick = () => { newChat(); input.focus(); };

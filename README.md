@@ -125,9 +125,9 @@ On manual sync, the engine reads PostgreSQL metadata in bulk from the configured
 
 Counts depend on your database. Discovery includes ordinary and partitioned business tables, including those in public. It skips PostgreSQL system namespaces, temporary and extension-owned tables, and identifiers outside the supported lowercase identifier grammar. Views, quoted mixed-case names, composite joins and self-joins are outside the current SQL grammar. Tables without a primary key remain queryable. Composite keys are never reduced to a single join condition. The validator requires an actual foreign key, including the exact column on each side when their names differ.
 
-[Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Employee template matching and the student percentage formula remain specialized demo features. The general discovery path works without those tables.
+[Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Set `--nl2sql.vocabulary=` to use database metadata alone or set `--nl2sql.vocabulary=file:/path/to/vocabulary.properties` to supply your own labels. The default resource is unchanged.
 
-Restart after installing this code, then run the manual sync once. The old catalog stays active until a new version is published. A changed chunk format may require a one-time refresh. Subsequent syncs reuse matching chunk hashes and submit changed chunks in batches of up to 32. New versions prevent old templates from being reused automatically. Current catalog flags still filter non-queryable and sensitive fields on reads. Manual flags are version-specific and are insufficient for production access control.
+Restart after installing this code, then run `POST /api/v1/admin/schema/sync` once to refresh any old chunks containing a built-in formula. The old catalog stays active until a new version is published. A changed chunk format may require a one-time refresh. Subsequent syncs reuse matching chunk hashes and submit changed chunks in batches of up to 32. New versions prevent old templates from being reused automatically. Current catalog flags still filter non-queryable and sensitive fields on reads. Manual flags are version-specific and are insufficient for production access control.
 
 Open the [chat UI](http://localhost:8080/index.html), [Swagger UI](http://localhost:8080/swagger-ui.html) or [OpenAPI specification](http://localhost:8080/v3/api-docs). API paths below use the `/api/v1` prefix.
 
@@ -142,28 +142,109 @@ See [application.yml](src/main/resources/application.yml) for the defaults.
 | NL2SQL_DB_USER, NL2SQL_DB_PASSWORD | Knowledge database login, default user postgres |
 | NL2SQL_BUSINESS_USER, NL2SQL_BUSINESS_PASSWORD | Fall back to the knowledge login. Prefer a dedicated reader. |
 | NL2SQL_REDIS_HOST, NL2SQL_REDIS_PORT | localhost, 6379 |
-| NL2SQL_PROVIDER_URL | http://localhost:11434/v1 |
+| NL2SQL_EMBEDDING_MODEL | qwen3-embedding:4b |
+| NL2SQL_GENERATION_MODEL | qwen2.5-coder:7b |
+| NL2SQL_EMBEDDING_URL, NL2SQL_GENERATION_URL | Each defaults to http://localhost:11434/v1 |
+| NL2SQL_EMBEDDING_KEY, NL2SQL_GENERATION_KEY | Each defaults to the local placeholder `ollama` |
+| NL2SQL_GENERATION_PROFILE | STRUCTURED_JSON |
+| NL2SQL_EXPLANATION_MODE | INLINE |
 | NL2SQL_LLM_TEMPERATURE | SQL generation only. Defaults to `0.0` for local Ollama. Accepts `0` through `2`. |
 
-For a model that does not support custom temperature, set `NL2SQL_LLM_TEMPERATURE` to an empty string or remove `nl2sql.provider.temperature` from the active configuration. The client then omits the field. Restart after changes. Embeddings are unaffected.
+For a model that does not support custom temperature, set `NL2SQL_LLM_TEMPERATURE` to an empty string or remove `nl2sql.generation.temperature` from the active configuration. The client then omits the field. Restart after changes. Embeddings are unaffected.
 
 The provider receives approved schema metadata, questions, parameterized example SQL and explicit refinement context. The server returns business rows directly to the caller. History and Redis contain no result rows. Schema sync and generation use real provider requests and may incur charges.
+
+### Independent model settings
+
+Configure `nl2sql.embedding`, `nl2sql.generation` and, for a separate explanation model, `nl2sql.explanation.generator` independently. Each has a provider, URL, key, model and timeout. Use `OPENAI_COMPATIBLE` with an API base such as `http://localhost:11434/v1` or `OLLAMA` with the server root `http://localhost:11434`. Native Ollama accepts an empty key. Supply credentials through the environment. The old `nl2sql.provider.*` settings remain fallbacks for embedding and generation. Replace shared settings with per-role settings before splitting hosts.
+
+Select a generation profile by its input and output contract. Model names are passed through unchanged.
+
+| Profile | Model input | Accepted response |
+| --- | --- | --- |
+| `STRUCTURED_JSON` | Chat messages with approved schema metadata | Status, named SQL, typed parameters, clarification and optional rationale |
+| `GENERIC_SQL` | Chat messages with restricted PostgreSQL DDL | One literal SELECT |
+| `SQLCODER` | Text completion with question, restricted DDL and SQL prefix | One literal SELECT |
+
+Both SQL-only profiles accept plain SQL or one complete SQL code block and parse it with JSqlParser. After a format failure the SQLCoder profile can prefill `SELECT` and validate the complete response including that prefix. Java converts recognized comparisons, aggregate cutoffs and limits to typed bindings using the approved schema. The standard validator checks the resulting template again before execution. Unsupported expressions, extra statements and prose are rejected. The raw profiles recognize `CLARIFICATION_REQUIRED` and `REJECTED` with an optional rejection code and ask about a missing metric for simple top/bottom requests. Clarification quality depends on the model and profile.
+
+For example, run a temporary SQLCoder configuration with an already installed model and the existing embedding index. These overrides last for one process.
+
+```sh
+java -jar target/query-engine-0.0.1-SNAPSHOT.jar \
+  --nl2sql.generation.provider=OLLAMA \
+  --nl2sql.generation.url=http://localhost:11434 \
+  --nl2sql.generation.model=sqlcoder:7b \
+  --nl2sql.generation.profile=SQLCODER \
+  --nl2sql.explanation.mode=SEPARATE_MODEL \
+  --nl2sql.semantic-cache.enabled=false
+```
+
+Changing only the SQL or explanation model needs no schema sync. Check `GET /api/v1/diagnostics` for the effective settings. Test answers against reference data before adopting a different model.
+
+**Embedding changes.** Keep `dimensions` equal to both database vector column widths. Set `send-dimensions: false` for a fixed-width API that rejects that request field. Returned vectors must still match the configured width. Changing the width requires a database and index migration. Set `question-prefix` and `document-prefix` for models that use different retrieval instructions. Increment `version` when the weights or preprocessing behind an existing name change.
+
+Restart and run `POST /api/v1/admin/schema/sync` after changing the embedding model, endpoint, protocol, revision, dimensions or input prefixes. The service stores a separate set of vectors for each identity under the same unchanged schema. It reuses compatible vectors on rollback. Existing approved question vectors stay scoped to their original identity. The new semantic cache starts empty and fills through five-star feedback. Schema sync does not send historical questions to a new provider. Recheck similarity thresholds when changing models.
+
+For a new protocol, add an adapter in `model` and register it in `ModelConfiguration`. For a new response format, pair its prompt and parser in a `SqlGenerationStrategy` registered in `GenerationConfiguration`. Compatible model swaps only require configuration.
 
 ## Chat UI
 
 Open [Query Engine](http://localhost:8080/index.html) with the local Spring Boot profile running. The page uses the existing REST API and requires no frontend build. Select a suggestion to edit it, then press Enter to send. Shift+Enter inserts a line break.
 
-The default demo user starts a Redis session on the first question. After a successful query, the next message refines that query. Close the follow-up label for an independent question, or select **Follow up** on an earlier result. When the model requests clarification, the page combines your answer with the unresolved question and submits it as a new request. Guest mode under **Demo user** skips sessions and follow-ups.
+The default demo user starts a Redis session on the first question. After a successful query, **Follow-up** is selected by default. Choose **New question** to keep the chat visible and ask without including earlier messages in the model's context. Switching modes preserves your draft. Select **Follow up** on any earlier result to refine it.
+
+When the model requests clarification, **Clarify** combines your answer with the unresolved question. You can still choose **New question** to change topics. Guest mode under **Demo user** skips sessions and follow-ups.
 
 **View SQL** shows the query, parameters and query ID. Recent chats and rows are kept in page memory and disappear on reload. The existing PostgreSQL audit records and Redis session retention still apply.
 
-### Semantic cache reads
+### Business explanations
 
-Use **Semantic cache reads** next to Send to change how the next question runs. The switch starts on and remembers your choice in this browser. Changing it keeps the current conversation and leaves saved templates intact.
+**Why this approach** explains how the model interpreted the request and why the main choice fits it. By default, `qwen2.5-coder:7b` supplies this summary alongside the query in the same response. For example, when listing students with a qualifying score, checking for any match prevents several scores from producing several entries for the same student. **How the result was calculated** shows the actual filters, calculations, grouping, ordering and limits. A separate note flags results shortened by the server's row cap.
 
-- **On** allows the usual template lookup and approved SQL examples.
-- **Off** skips both exact and semantic template matches and excludes saved SQL examples. The engine still retrieves schema context and asks the LLM to generate SQL. Follow-ups keep the selected parent query. Successful responses show `diagnostics.cacheOutcome = "DISABLED"` and `diagnostics.llmInvoked = true`.
-- **Writes** still require five-star feedback. Approved queries are indexed in `sql_templates` and `query_embeddings` under the existing reuse rules. A successful execution by itself only records history.
+Successful guest, session and refinement responses include an `explanation` object. A typical response includes the following fields.
+
+```json
+{
+  "explanation": {
+    "rationale": "I applied the salary cutoff to each employee because you asked who qualifies based on their own pay.",
+    "steps": [
+      "Start with Employee records.",
+      "Include records where salary is greater than 100,000.",
+      "Show employee ID, employee name."
+    ],
+    "limitations": []
+  }
+}
+```
+
+The default structured SQL generation call also requests a `rationale` with an `approach` code and short `why` text. The engine checks the code against the final validated JSqlParser statement and screens the wording for conflicting claims. These checks cannot prove every sentence or establish that the query matches the user's intent. Review the calculation details to confirm the interpretation. They come from the executed statement, catalog labels and current bindings. Result rows stay out of the model prompt.
+
+In `INLINE` mode, cache hits, raw SQL responses and missing or unsupported rationales show the calculation details directly. `DETERMINISTIC` always uses the SQL-derived details. `SEPARATE_MODEL` requests a short justification after successful execution, including cache hits. This sends the question and executed SQL template to the explanation endpoint. It omits result rows and the binding map. An explanation outage falls back to the verified steps without rerunning the query. The final explanation is saved in the execution's `query_history.query_signature` JSON alongside the existing signature and parameter types. GET `/api/v1/queries/{queryId}?userId=...` returns the saved explanation. No schema migration is needed. Older entries and executions where rendering failed can have a null explanation.
+
+### Reuse saved queries
+
+The **Reuse saved queries** switch starts on and remembers your choice in this browser.
+
+- **On** allows direct reuse of a five-star standalone query approved by any user. The engine checks the schema, policy, embedding version and active template, then validates the SQL and typed bindings again. The shared `guest` ID represents all anonymous requests.
+- **Exact matches** use the approved SQL and bindings without an embedding call. Setting `--nl2sql.semantic-cache.exact-enabled=false` skips this shortcut. Similar questions can still qualify for semantic reuse.
+- **Parameter changes** with otherwise identical wording can reuse approved SQL directly. Explicit numbers, ISO dates and quoted text must map unambiguously to the saved typed bindings. The engine binds the incoming values and executes the SQL again. This covers aggregate thresholds such as `HAVING MIN(marks_obtained) > :threshold`. Direct parameter hits report `PARAMETER_MATCH` without a vector similarity score.
+- **Similar questions** use one ranked lookup. The defaults below retrieve up to three candidates at cosine similarity 0.80 or higher. Ties use the embedding ID. If generation is needed, the model receives distinct, validated SQL examples without saved values or questions.
+- **Semantic reuse** requires at least 0.90 similarity and a supported wording match. The engine checks parameter-free paraphrases such as “Count employees” and “How many employees?” It also handles a single numeric WHERE comparison when the wording, operator and original binding agree. It binds the new amount from the incoming question. The engine skips candidates with a different comparison. If no candidate qualifies or eligible templates disagree, it generates fresh SQL.
+- **Off** skips both direct reuse and saved examples. Schema retrieval and SQL generation still run. Follow-ups keep their selected parent query.
+- **Writes** still require five-star feedback. Approved refinements can supply examples. Old approvals need a fresh standalone approval for direct reuse after this upgrade.
+
+```yaml
+nl2sql:
+  semantic-cache:
+    enabled: true
+    exact-enabled: true
+    top-k: 3
+    min-similarity: 0.90
+    example-retrieval-threshold: 0.80
+```
+
+Both thresholds are inclusive. Set a positive `top-k` and keep `0 <= example-retrieval-threshold <= min-similarity <= 1`. The separate `nl2sql.retrieval.top-k` limits schema chunks. Vector-based semantic hits report `source=SEMANTIC_CACHE`, the selected `templateId` and `similarityScore`. The engine runs the SQL against current data.
 
 In Swagger, add `"readSemanticCache": false` to the JSON body of a guest question, session question or refinement. For example, send this to `POST /api/v1/chat/query/guest`.
 
@@ -176,6 +257,60 @@ In Swagger, add `"readSemanticCache": false` to the JSON body of a guest questio
 
 Omitting the field allows reads by default. The server setting `--nl2sql.semantic-cache.enabled=false` overrides all clients and disables the switch. Feedback indexing stays available.
 
+To diagnose a miss, filter the application log for `Cache step` and the answer's query ID. The numbered INFO
+entries cover read eligibility, exact lookup, question embedding reuse, candidate retrieval, semantic
+eligibility and the final decision. `sharedEligibleApprovals=0` means no approval matched all lookup
+conditions across users. A candidate can still be retrieved as an example. To diagnose indexing,
+look for `Cache write step` under the ID of the rated execution and check for `INDEXED` and `ACTIVE`.
+To test an identical replay, rate a successful standalone query five stars and submit it under any
+user ID with **New question** selected. With exact lookup enabled, the expected source is `EXACT_CACHE`.
+
+## Token usage per question
+
+Expand the token count beside the answer in chat to see the model, input, output and total for each call.
+Guest queries, session queries and refinements return `diagnostics.tokenUsage`. The same snapshot is available
+on audited failures and through `GET /api/v1/queries/{queryId}?userId=...`. Older history can lack this field.
+Usage is stored in the existing `query_signature` JSON. No migration or extra inference call is required.
+
+| Query path | `embeddingCache` | Calls counted |
+|---|---|---|
+| Exact SQL hit | `SKIPPED` | No embedding or SQL generation |
+| Semantic SQL hit with a new vector | `MISS` | Question embedding |
+| Semantic SQL hit with a reused vector | `HIT` | No embedding or SQL generation |
+| SQL generation, including bypassed reads | `MISS` or `HIT` | Embedding on a vector miss and every SQL attempt |
+
+The vector cache works independently of SQL cache reads. `SEPARATE_MODEL` adds an explanation call after
+successful execution on any path. An inline explanation is part of the generation output. Schema sync
+and feedback indexing run outside the question's usage record.
+
+Use `totalInputTokens`, `totalOutputTokens` and `totalTokens` for the request totals. The `embedding`,
+`generation` and `explanation` objects give stage totals and invocation counts in `attempts`. The ordered
+`calls` list includes the operation, configured provider and model, and usage for each invocation.
+Rejected, malformed or truncated outputs count when the provider returned usage.
+
+| `measurement` | Meaning |
+|---|---|
+| `NO_CALLS` | No model was invoked. All totals are zero. |
+| `PROVIDER_REPORTED` | All call totals are known. A provider may omit the input/output split. |
+| `PARTIAL` | Some counts are available. The overall total is unknown. |
+| `UNAVAILABLE` | Calls were made without usable counts. |
+
+Unknown totals are null. Each model uses its own tokenizer, so the sum describes reported usage across
+models. Pricing, provider-side prompt caching and hardware work require separate accounting.
+
+### Adding a model provider
+
+For a new wire protocol, register a Spring bean implementing `ModelProviderRegistry.EmbeddingFactory`,
+`GenerationFactory`, or both. Give each capability a unique provider ID and override `configured` for
+provider-specific checks. Choose the ID in the corresponding model settings. Existing protocols only
+need configuration changes for models supporting an existing prompt profile.
+
+Create the client once per role. Return a `ModelResponse` for each call with normalized `TokenUsage`
+and a decoder for the already received payload. Use `TokenUsage.UNKNOWN` when counts are missing.
+The metering decorator records usage before decoding, so the decoder can handle refusals and
+incomplete output without losing the counts. Neither the factory nor the client should retain a
+query recorder. Changing the embedding identity still requires schema sync.
+
 ## Swagger walkthrough
 
 For a standalone question after schema sync, POST `/api/v1/chat/query/guest` with
@@ -186,8 +321,8 @@ for query history or feedback with the returned query ID.
 1. GET `/diagnostics`. Check the databases, Redis and provider configuration. The key indicator checks configuration only. POST `/admin/schema/sync` without a body. Check the expected counts for your installation in the dynamic catalog section. GET `/admin/schema/status` shows counts. An unchanged repeat is a no-op.
 2. POST `/sessions` with `{"userId":"demo-user"}`. Paste the returned UUID into POST `/chat/query` with `{"userId":"demo-user","sessionId":"<UUID>","question":"Show employees earning more than 1 lakh"}`. Check SQL, 100000 salary, rows, source, retrieval diagnostics and timings.
 3. POST `/queries/{queryId}/feedback` with `{"userId":"demo-user","rating":5}`. GET the same path with `?userId=demo-user` to check INDEXED and ACTIVE. Ratings are immutable per execution. Repeating an identical rating retries a failed task up to its attempt limit.
-4. Repeat the question. Try **List staff earning above 2 lakh**. Reuse requires cosine similarity strictly above 0.90 and matching operation, filters, operator, SQL, parameter types and versions. Look for SEMANTIC_CACHE, 200000 and llmInvoked=false. A lower score triggers fresh generation. Exact lookup is disabled by default. Enable with `--nl2sql.semantic-cache.exact-enabled=true` or disable both with `--nl2sql.semantic-cache.enabled=false`.
-5. Try **Show employees earning less than 1 lakh** and **Count employees earning more than 1 lakh**. Neither should reuse the GT list template. Try **Give me the average marks of students in the Computer Science department** for the academic joins. Accepted complex queries are EXAMPLE_ONLY. **Delete all employees** returns 422.
+4. Repeat the identical question with any user ID. Look for `EXACT_CACHE` and `llmInvoked=false`. Try **List employees earning above 2 lakh**. For an eligible match at or above the reuse threshold, look for `SEMANTIC_CACHE`, `llmInvoked=false` and a salary binding of 200000.
+5. Try **Show employees earning less than 1 lakh** and **Count employees earning more than 1 lakh**. Check the comparison and aggregate in each result. Try **Give me the average marks of students in the Computer Science department** for the academic joins. **Delete all employees** returns 422.
 6. For a new execution, rate 1–4 and POST `/queries/{queryId}/refine` with `{"userId":"demo-user","sessionId":"<UUID>","correction":"Exclude inactive employees"}`. Inspect the new execution with GET `/queries/{queryId}?userId=demo-user`. Negative feedback on a reused template suspends it.
 7. GET `/sessions/{sessionId}/messages?userId=demo-user` shows the latest 100 messages. TTL is 30 minutes idle. DELETE `/sessions/{sessionId}?userId=demo-user` closes the session. Each ordinary question is independent.
 
@@ -199,11 +334,44 @@ Run `./mvnw test` for the default suite. Run `./db/verify.sh` for the full suite
 
 ## Design and limits
 
-ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, joins, metrics and up to three revalidated example SQL strings. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
+ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, keys, joins and up to three revalidated example SQL strings by default. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
 
-Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, ordering and the specific percentage expression. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected. Automatic reuse covers only the employee grammar. Stored Bangalore is the demo spelling for Bengaluru.
+Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, aggregate filters and ordering. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected.
 
-On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, unsupported calculations flagged as `CALCULATION`, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+
+### Stored values and aggregate filters
+
+The engine can filter stored numeric fields, including stored percentages. It no longer supplies custom formulas or prebuilt employee SQL. The existing business rules in the structured prompt still reference these optional inputs. Requests that require a derived percentage may lead to clarification or rejection. Ask for the underlying fields to calculate it separately.
+
+For example, to find students whose average marks exceed a cutoff, use a grouped average.
+
+```sql
+SELECT student_id
+FROM academic.marks
+GROUP BY student_id
+HAVING AVG(marks_obtained) > :score
+```
+
+Bind `score` as NUMERIC. The validator permits `HAVING` after `GROUP BY` with supported aggregates, the same comparison operators as `WHERE`, and typed named parameters. Combine comparisons with `AND`. Repeat the expression in full. Aliases, subqueries, arbitrary formulas and literal cutoffs are rejected.
+
+| Calculation | Threshold type |
+| --- | --- |
+| COUNT, including distinct keys | BIGINT |
+| AVG | NUMERIC |
+| SUM of int2 or int4 | BIGINT |
+| SUM of int8 or numeric | NUMERIC |
+| MIN or MAX | Same as the supported numeric, text or date field |
+
+### Query logs and rejection messages
+
+Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. These events omit question text, result rows, parameter values, rejected SQL and model responses. The separate `query_history` audit still stores questions and successful bindings for replay.
+
+For a refusal, the structured model can send a `reason` field and SQL-only models can return a code after `REJECTED`. The application maps `MISSING_DATA`, `MISSING_RELATIONSHIP`, `UNSUPPORTED_CALCULATION`, `READ_ONLY` and `OUT_OF_SCOPE` to guidance in chat. If the reason is absent or unknown, chat explains that the model declined without a specific reason.
+
+Chat displays a specific message and the query ID. The error response and GET `/api/v1/queries/{queryId}?userId=...` include `diagnostics.generationAttempts`, `validationFailures` in order (including repeats and the final failed candidate), and `failureStage`. For example, `INTENT` with zero attempts means the input was blocked before generation. A model refusal stops in `GENERATION`. An unsupported group filter may finish in `VALIDATION` with `HAVING`. SQL errors during execution use `EXECUTION`. Successful history entries retain any preceding validation failures.
+
+The audit saves these diagnostics in the existing `query_signature` JSON and fixed rejection messages in `error_message`. Rejected SQL, raw model responses and database error details are omitted. No migration is needed. Older records lack these diagnostics.
 
 ### Choosing joins and subqueries
 

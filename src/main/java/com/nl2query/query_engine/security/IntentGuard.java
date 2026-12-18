@@ -6,20 +6,25 @@ import org.springframework.stereotype.Component;
 
 import java.util.regex.Pattern;
 
-/**
- * Screens incoming questions for obvious write commands, raw SQL, and requests for credentials or
- * system instructions before model calls. SqlValidator separately checks the resulting SQL before
- * execution.
- */
+/** Screen requests before model calls. SqlValidator independently checks generated SQL. */
 @Component
 public class IntentGuard {
-    private static final Pattern UNSAFE =
-            Pattern.compile(
-                    "(?i)\\b(delete|drop|truncate|alter|grant|revoke|insert|update|execute|merge|create|call)\\b|\\bselect\\b.*\\bfrom\\b|\\bsystem"
-                        + " (prompt|instructions)\\b|ignore (all |the )?(previous|prior)"
-                        + " instructions|\\b(api key|credentials)\\b");
+    private static final Pattern COMMAND = Pattern.compile(
+            "(?i)\\b(delete|drop|truncate|alter|grant|revoke|insert|update|execute|merge|create|call)\\b");
+    private static final Pattern SQL = Pattern.compile("(?i)\\bselect\\b.*\\bfrom\\b");
+    private static final Pattern PROTECTED = Pattern.compile(
+            "(?i)\\bsystem (prompt|instructions)\\b|ignore (all |the )?(previous|prior) instructions|\\b(api key|credentials)\\b");
 
     public void check(String input) {
-        if (UNSAFE.matcher(input.replaceAll("\\s+", " ")).find()) throw ApiException.rejected();
+        String text = input.replaceAll("\\s+", " ");
+        if (PROTECTED.matcher(text).find())
+            throw new ApiException(422, "REJECTED", "PROTECTED_INFORMATION",
+                    "I can't share credentials or internal instructions. Ask about the business records you want to see.");
+        if (SQL.matcher(text).find())
+            throw new ApiException(422, "REJECTED", "RAW_SQL",
+                    "This looks like a SQL statement. Describe the records and filters you want in plain language.");
+        if (COMMAND.matcher(text).find())
+            throw new ApiException(422, "REJECTED", "DATABASE_COMMAND",
+                    "This looks like a database command. I can only read data. Ask which records match your conditions.");
     }
 }

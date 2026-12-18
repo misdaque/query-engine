@@ -33,7 +33,7 @@ class GuestQueryTest {
         var catalog = mock(SchemaCatalogRepository.class);
         var embeddings = mock(EmbeddingService.class);
         var settings = mock(QueryEngineProperties.class);
-        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 5, 0.9));
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var cache = mock(SqlTemplateCache.class);
         var executor = mock(QueryExecutor.class);
         var chat =
@@ -48,6 +48,7 @@ class GuestQueryTest {
                         mock(SqlGenerator.class),
                         new SqlValidator(),
                         executor,
+                        (question, query, inline, usage) -> inline,
                         settings);
         var mvc =
                 MockMvcBuilders.standaloneSetup(new ChatController(chat, sessions, history))
@@ -60,16 +61,14 @@ class GuestQueryTest {
                         new SchemaCatalogRepository.Access(
                                 version,
                                 Map.of("hr.employee123", Map.of("employee_id", "int4")),
-                                List.of(), Map.of("hr.employee123", "employee_id"),
-                                false));
+                                List.of(), Map.of("hr.employee123", "employee_id")));
         var id = UUID.randomUUID();
         when(history.begin(eq("guest"), any(UUID.class), anyString(), isNull(), eq(version)))
                 .thenReturn(id);
         var query = new ParameterizedQuery("SELECT COUNT(*) FROM hr.employee123", Map.of(), Map.of());
-        var hit = new SqlTemplateCache.Hit(UUID.randomUUID(), 1.0, query);
-        when(embeddings.question("Count employees")).thenReturn("vector");
-        when(cache.search(eq("Count employees"), any(), eq("vector"), eq(version)))
-                .thenReturn(new SqlTemplateCache.Search(hit, List.of(), "MATCH"));
+        var hit = new SqlTemplateCache.Hit(UUID.randomUUID(), query, Set.of("hr.employee123"));
+        when(cache.search(eq("Count employees"), any()))
+                .thenReturn(new SqlTemplateCache.Search(hit, "EXACT_MATCH"));
         when(cache.active(hit, version)).thenReturn(true);
         when(executor.execute(any()))
                 .thenReturn(new QueryExecutor.Result(List.of("count"), List.of(List.of(6)), false));
@@ -81,12 +80,23 @@ class GuestQueryTest {
                                 .content("{\"question\":\"Count employees\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.rows[0][0]").value(6))
+                .andExpect(jsonPath("$.diagnostics.tokenUsage.totalTokens").value(0))
+                .andExpect(jsonPath("$.diagnostics.tokenUsage.calls").isEmpty())
+                .andExpect(jsonPath("$.diagnostics.tokenUsage.embeddingCache").value("SKIPPED"))
+                .andExpect(jsonPath("$.explanation.steps[1]").value("Show the number of matching records."))
+                .andExpect(jsonPath("$.explanation.rationale").doesNotExist())
                 .andExpect(jsonPath("$.queryId").value(id.toString()));
         mvc.perform(
                         post(path)
                                 .contentType("application/json")
                                 .content("{\"question\":\"Delete all employees\"}"))
-                .andExpect(status().is(422));
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.message").value(
+                        "This looks like a database command. I can only read data. Ask which records match your conditions."))
+                .andExpect(jsonPath("$.queryId").value(id.toString()))
+                .andExpect(jsonPath("$.diagnostics.generationAttempts").value(0))
+                .andExpect(jsonPath("$.diagnostics.tokenUsage.measurement").value("NO_CALLS"))
+                .andExpect(jsonPath("$.diagnostics.failureStage").value("INTENT"));
         mvc.perform(post(path).contentType("application/json").content("{\"question\":\" \"}"))
                 .andExpect(status().isBadRequest());
         mvc.perform(
@@ -95,6 +105,6 @@ class GuestQueryTest {
                                 .content("{\"question\":\"Count employees\"}"))
                 .andExpect(status().isBadRequest());
         verify(executor).execute(any());
-        verifyNoInteractions(sessions);
+        verifyNoInteractions(sessions, embeddings);
     }
 }

@@ -3,7 +3,7 @@ package com.nl2query.query_engine.execution;
 import static org.assertj.core.api.Assertions.*;
 
 import com.nl2query.query_engine.common.ApiException;
-import com.nl2query.query_engine.generation.LlmSqlGenerator;
+import com.nl2query.query_engine.generation.StructuredResponseParser;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.*;
 import com.nl2query.query_engine.schema.SchemaLink;
 import com.nl2query.query_engine.security.IntentGuard;
@@ -48,8 +48,7 @@ class SqlValidatorTest {
                     List.of(new SchemaLink("academic.marks", "academic.student", "student_id", "student_id"),
                             new SchemaLink("academic.student", "academic.department", "department_id", "department_id")),
                     Map.of("hr.employee123", "employee_id", "academic.student", "student_id",
-                            "academic.department", "department_id"),
-                    true);
+                            "academic.department", "department_id"));
 
     @ParameterizedTest
     @ValueSource(
@@ -131,7 +130,7 @@ class SqlValidatorTest {
 
     @Test
     void countDistinctRequiresAnApprovedKeyAndTypedFilter() {
-        var query = LlmSqlGenerator.parse("""
+        var query = StructuredResponseParser.parse("""
                 {"status":"SUCCESS","sql":"SELECT COUNT(DISTINCT m.student_id) FROM academic.marks m WHERE m.marks_obtained > :score",
                  "parameters":[{"name":"score","type":"numeric","value":80}],"clarification":null}
                 """);
@@ -147,7 +146,7 @@ class SqlValidatorTest {
                 Map.of("billing.invoices", Map.of("id", "int8", "buyer_id", "int8"),
                         "billing.buyers", Map.of("id", "int8", "name", "text")),
                 List.of(new SchemaLink("billing.invoices", "billing.buyers", "buyer_id", "id")),
-                Map.of("billing.buyers", "id", "billing.invoices", "id"), false);
+                Map.of("billing.buyers", "id", "billing.invoices", "id"));
         var sql = "SELECT b.name FROM billing.buyers b JOIN billing.invoices i ON b.id = i.buyer_id"
                 + " WHERE i.id = :invoice";
         var query = new ParameterizedQuery(sql, Map.of("invoice", 4000000000L), Map.of("invoice", "BIGINT"));
@@ -159,17 +158,71 @@ class SqlValidatorTest {
     }
 
     @Test
-    void metricWithJoin() {
-        var query =
-                new ParameterizedQuery(
-                        """
-                        SELECT s.student_id, s.student_name, SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) AS percentage
-                        FROM academic.student s LEFT JOIN academic.marks m ON m.student_id = s.student_id
-                        GROUP BY s.student_id, s.student_name ORDER BY percentage DESC, s.student_id LIMIT :n
-                        """,
-                        Map.of("n", 2),
-                        Map.of("n", "INTEGER"));
-        assertThat(validator.validate(query, access)).isNotNull();
+    void filtersStoredPercentagesLikeAnyOtherNumericColumn() {
+        var schema = new Access(access.version(),
+                Map.of("logistics.shipments", Map.of("id", "int8", "completion_pct", "numeric")),
+                List.of(), Map.of("logistics.shipments", "id"));
+        var query = new ParameterizedQuery(
+                "SELECT id FROM logistics.shipments WHERE completion_pct > :cutoff",
+                Map.of("cutoff", 80), Map.of("cutoff", "NUMERIC"));
+        assertThat(validator.validate(query, schema).tables()).containsExactly("logistics.shipments");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "SELECT salary * 2 FROM hr.employee123",
+        "SELECT employee_id FROM hr.employee123 WHERE salary / 2 > :cutoff",
+        "SELECT employee_id FROM hr.employee123 GROUP BY employee_id HAVING SUM(salary) * 2 > :cutoff"
+    })
+    void unsupportedArithmeticStopsGeneration(String sql) {
+        assertThatThrownBy(() -> validator.validate(new ParameterizedQuery(sql,
+                Map.of("cutoff", 10), Map.of("cutoff", "NUMERIC")), access))
+                .isInstanceOfSatisfying(SqlCandidateException.class,
+                        e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.CALCULATION));
+    }
+
+    @Test
+    void unsupportedFormulasAreRejectedEvenWithValidColumns() {
+        var query = new ParameterizedQuery("""
+                SELECT s.student_id, SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) AS percentage
+                FROM academic.student s LEFT JOIN academic.marks m ON m.student_id = s.student_id
+                GROUP BY s.student_id
+                """, Map.of(), Map.of());
+        assertThatThrownBy(() -> validator.validate(query, access)).isInstanceOfSatisfying(
+                SqlCandidateException.class, e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.CALCULATION));
+    }
+
+    private static final String GROUPED = "SELECT student_id FROM academic.marks GROUP BY student_id HAVING ";
+
+    @Test
+    void validatesAggregateResultTypesAndCombinedConditions() {
+        var query = new ParameterizedQuery(GROUPED + "COUNT(*) >= :minimum AND AVG(marks_obtained) > :score"
+                + " AND MAX(marks_obtained) <= :score AND SUM(student_id) <> :minimum"
+                + " AND MIN(student_id) = :id AND COUNT(DISTINCT student_id) < :minimum",
+                Map.of("minimum", 2, "score", 80.5, "id", 1),
+                Map.of("minimum", "BIGINT", "score", "NUMERIC", "id", "INTEGER"));
+        var validated = validator.validate(query, access);
+        assertThat(QueryExplanationService.explain(validated, null, false, 1).steps().toString())
+                .contains("at least 2", "average", "greater than 80.5", "at most 80.5", "different from 2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"percentage > :score", "student_id > :score", "SUM(marks_obtained) > 80",
+            "AVG(marks_obtained) > :missing", "COUNT(*) > :score", "AVG(marks_obtained) > :score OR COUNT(*) > :score",
+            "SUM(marks_obtained) > (SELECT max_marks FROM academic.marks)", "SUM(hidden) > :score",
+            "SUM(marks_obtained) / SUM(max_marks) > :score", "SUM(DISTINCT marks_obtained) > :score",
+            "MAX(marks_obtained) > :score + 1", "AVG(marks_obtained) > :score UNION SELECT student_id FROM academic.student"})
+    void rejectsUnapprovedAggregateFilters(String clause) {
+        assertThatThrownBy(() -> validator.validate(new ParameterizedQuery(GROUPED + clause,
+                Map.of("score", 80), Map.of("score", "NUMERIC")), access)).isInstanceOf(SqlCandidateException.class);
+    }
+
+    @Test
+    void rejectsCalculatedPercentageInHaving() {
+        var sql = GROUPED + "SUM(marks_obtained) * 100.0 / NULLIF(SUM(max_marks), 0) > :score";
+        var query = new ParameterizedQuery(sql, Map.of("score", 80), Map.of("score", "NUMERIC"));
+        assertThatThrownBy(() -> validator.validate(query, access)).isInstanceOfSatisfying(
+                SqlCandidateException.class, e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.CALCULATION));
     }
 
     @Test
@@ -210,7 +263,7 @@ class SqlValidatorTest {
         String valid =
                 "{\"status\":\"SUCCESS\",\"sql\":\"SELECT COUNT(*) FROM"
                     + " hr.employee123\",\"parameters\":[],\"clarification\":null}";
-        assertThat(LlmSqlGenerator.parse(valid).values()).isEmpty();
+        assertThat(StructuredResponseParser.parse(valid).values()).isEmpty();
         for (String raw :
                 List.of(
                         valid + valid,
@@ -219,6 +272,6 @@ class SqlValidatorTest {
                         "null",
                         valid.replace("[]", "[{}]"),
                         valid.replace("SUCCESS", "REJECTED")))
-            assertThatThrownBy(() -> LlmSqlGenerator.parse(raw)).isInstanceOf(ApiException.class);
+            assertThatThrownBy(() -> StructuredResponseParser.parse(raw)).isInstanceOf(ApiException.class);
     }
 }

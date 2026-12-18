@@ -1,134 +1,154 @@
 package com.nl2query.query_engine.cache;
 
+import com.nl2query.query_engine.audit.QueryAuditService;
+import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
+import com.nl2query.query_engine.execution.SemanticQueryMatcher;
+import com.nl2query.query_engine.execution.SqlValidator;
+import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import tools.jackson.databind.json.JsonMapper;
-
 import java.util.*;
 
-/**
- * Looks up active SQL templates for the current schema, policy, and embedding model. It checks
- * the query signature, SQL, and parameter types before reusing a template with values from the
- * incoming question.
- */
+/** Exact hits restore approved bindings. Semantic hits require verified equivalence and fresh bindings. */
 @Service
 public class SqlTemplateCache {
     private final JdbcTemplate db;
-    private final JsonMapper json;
+    private final QueryAuditService history;
+    private final SqlValidator validator;
     private final QueryEngineProperties.Semantic config;
 
-    public SqlTemplateCache(
-            @Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
-            JsonMapper json,
-            QueryEngineProperties settings) {
+    public SqlTemplateCache(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
+            QueryAuditService history, SqlValidator validator, QueryEngineProperties settings) {
         this.db = db;
-        this.json = json;
+        this.history = history;
+        this.validator = validator;
         this.config = settings.semanticCache();
     }
 
-    /**
-     * Records a candidate template's similarity score and the reason it matched or was skipped.
-     */
-    public record Candidate(UUID templateId, double score, String reason) {}
+    public record Hit(UUID templateId, ParameterizedQuery query, Set<String> tables) {}
 
-    /**
-     * Pairs the selected template with freshly bound query values. Exact matches omit the
-     * similarity score.
-     */
-    public record Hit(UUID templateId, Double score, ParameterizedQuery query) {}
+    public record Search(Hit hit, String outcome, Double similarity) {
+        public Search(Hit hit, String outcome) {
+            this(hit, outcome, null);
+        }
 
-    /**
-     * Summarizes the lookup outcome, evaluated candidates, and selected template when reuse
-     * succeeds.
-     */
-    public record Search(Hit hit, List<Candidate> candidates, String outcome) {
         public static Search disabled() {
-            return new Search(null, List.of(), "DISABLED");
+            return new Search(null, "DISABLED");
         }
     }
 
-    public Search search(
-            String question, Optional<EmployeeQueryParser.Match> parsed, String vector, Version v) {
-        if (config.enabled() && config.exactEnabled() && parsed.isPresent()) {
-            var match = parsed.get();
-            var query = match.query();
-            var exact =
-                    db.queryForList(
-                            """
-                            select t.template_id from query_embeddings e join sql_templates t using(template_id)
-                            where t.status='ACTIVE' and t.schema_version=? and t.policy_version=? and e.embedding_model_version=?
-                              and e.original_question=? and t.sql_template=? and t.query_signature=cast(? as jsonb)
-                              and t.parameter_schema=cast(? as jsonb) limit 1
-                            """,
-                            UUID.class,
-                            v.schema(),
-                            v.policy(),
-                            v.model(),
-                            question,
-                            query.sql(),
-                            json.writeValueAsString(match.signature()),
-                            json.writeValueAsString(query.types()));
-            if (!exact.isEmpty())
-                return new Search(new Hit(exact.getFirst(), null, query), List.of(), "EXACT_MATCH");
-        }
-        return lookup(parsed, vector, v);
-    }
+    private record Match(UUID template, UUID execution, String owner, String question) {}
 
-    public Search lookup(Optional<EmployeeQueryParser.Match> parsed, String vector, Version v) {
+    public Search search(String question, Access access) {
         if (!config.enabled()) return Search.disabled();
-        if (parsed.isEmpty()) return new Search(null, List.of(), "UNSUPPORTED_SIGNATURE");
-        var match = parsed.get();
-        var query = match.query();
-        var candidates =
-                db.query(
-                        """
-                        select t.template_id,1-(e.embedding <=> cast(? as vector)),
-                            t.query_signature=cast(? as jsonb) and t.parameter_schema=cast(? as jsonb),t.sql_template
-                        from query_embeddings e join sql_templates t using(template_id)
-                        where t.status='ACTIVE' and t.schema_version=? and t.policy_version=? and e.embedding_model_version=?
-                        order by e.embedding <=> cast(? as vector) limit ?
-                        """,
-                        (rs, i) -> {
-                            double score = rs.getDouble(2);
-                            String reason =
-                                    !(score > config.minSimilarity())
-                                            ? "BELOW_THRESHOLD"
-                                            : !rs.getBoolean(3)
-                                                            || !query.sql().equals(rs.getString(4))
-                                                    ? "STRUCTURE_MISMATCH"
-                                                    : "MATCH";
-                            return new Candidate(rs.getObject(1, UUID.class), score, reason);
-                        },
-                        vector,
-                        json.writeValueAsString(match.signature()),
-                        json.writeValueAsString(query.types()),
-                        v.schema(),
-                        v.policy(),
-                        v.model(),
-                        vector,
-                        config.topK());
-        for (var c : candidates)
-            if (c.reason().equals("MATCH"))
-                return new Search(new Hit(c.templateId(), c.score(), query), candidates, "MATCH");
-        return new Search(null, candidates, candidates.isEmpty() ? "NO_CANDIDATE" : "MISS");
+        if (!config.exactEnabled()) return new Search(null, "MISS");
+        var exact = approved(question, access, null);
+        if (!"MISS".equals(exact.outcome()) || !SemanticQueryMatcher.hasLiteral(question)) return exact;
+        // Same wording with different literals should work even if vector ranking omits the template.
+        return lookup(question, access, null, true);
+    }
+
+    public Search searchSimilar(String question, Context context) {
+        if (!config.enabled()) return Search.disabled();
+        Search best = new Search(null, "MISS");
+        for (var candidate : context.candidates()) {
+            if (!(candidate.similarity() >= config.minSimilarity()) || question.equals(candidate.question()))
+                continue;
+            // Revalidate the globally approved execution against the current schema access.
+            var match = approved(candidate.question(), context.access(), question);
+            if (match.hit() == null || !candidate.templateId().equals(match.hit().templateId())
+                    || !candidate.sql().equals(match.hit().query().sql())) continue;
+            if (best.hit() != null && !best.hit().equals(match.hit())) return new Search(null, "AMBIGUOUS");
+            if (best.hit() == null) best = new Search(match.hit(), "SEMANTIC_MATCH", candidate.similarity());
+        }
+        return best;
+    }
+
+    private Search approved(String question, Access access, String rebindFor) {
+        return lookup(question, access, rebindFor, false);
+    }
+
+    private Search lookup(String question, Access access, String rebindFor, boolean matchLiterals) {
+        var v = access.version();
+        // Identical approvals across users collapse. Distinct SQL or bindings make reuse ambiguous.
+        var args = new ArrayList<Object>();
+        String predicate;
+        if (matchLiterals) {
+            predicate = "regexp_replace(h.original_question, ?, '#', 'g') = regexp_replace(cast(? as text), ?, '#', 'g')";
+            Collections.addAll(args, SemanticQueryMatcher.LITERAL_PATTERN, question, SemanticQueryMatcher.LITERAL_PATTERN);
+        } else {
+            predicate = "h.original_question=?";
+            args.add(question);
+        }
+        Collections.addAll(args, v.schema(), v.policy(), v.model(), QueryAuditService.EXACT_REUSE_VERSION);
+        var sql = """
+                select distinct on (h.original_question,t.template_id,h.executed_parameters)
+                       t.template_id,h.query_id,h.user_id,h.original_question
+                from query_history h
+                join query_feedback f on f.query_id=h.query_id and f.user_id=h.user_id
+                join sql_templates t on t.schema_version=h.schema_version and t.policy_version=h.policy_version
+                    and t.sql_template=h.executed_sql and t.parameter_schema=h.query_signature->'types'
+                join query_embeddings e on e.template_id=t.template_id
+                    and e.embedding_model_version=h.embedding_model_version and e.original_question=h.original_question
+                where t.status='ACTIVE' and h.execution_status='SUCCESS' and h.parent_query_id is null
+                    and f.rating=5 and f.processing_status='INDEXED'
+                    and %s and h.schema_version=? and h.policy_version=?
+                    and h.embedding_model_version=? and h.query_signature->'signature'=t.query_signature
+                    and t.query_signature->>'reuse'=?
+                order by h.original_question,t.template_id,h.executed_parameters,h.completed_at desc
+                """.formatted(predicate);
+        var matches = db.query(matchLiterals ? sql : sql + " limit 2",
+                (rs, i) -> new Match(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                        rs.getString(3), rs.getString(4)), args.toArray());
+        if (matches.isEmpty()) return new Search(null, "MISS");
+        if (!matchLiterals && matches.size() > 1) return new Search(null, "AMBIGUOUS");
+        Hit best = null;
+        String previousQuestion = null;
+        for (var match : matches) {
+            // The rows are ordered by question. Multiple distinct approvals for one wording conflict.
+            if (match.question().equals(previousQuestion)) return new Search(null, "AMBIGUOUS");
+            previousQuestion = match.question();
+            var result = restore(match, access, matchLiterals ? question : rebindFor);
+            if (!matchLiterals) return result;
+            if (result.hit() == null) continue;
+            if (best != null && !best.equals(result.hit())) return new Search(null, "AMBIGUOUS");
+            best = result.hit();
+        }
+        return best == null ? new Search(null, "MISS") : new Search(best, "PARAMETER_MATCH");
+    }
+
+    private Search restore(Match match, Access access, String rebindFor) {
+        try {
+            var source = history.get(match.execution(), match.owner());
+            var query = source.executed();
+            if (query == null || !access.version().equals(source.version()) || !match.question().equals(source.originalQuestion())) {
+                return new Search(null, "INCOMPATIBLE");
+            }
+            var validated = validator.validate(query, access);
+            if (rebindFor != null) {
+                var rebound = SemanticQueryMatcher.rebind(match.question(), rebindFor, validated);
+                if (rebound.isEmpty()) {
+                    return new Search(null, "INCOMPATIBLE");
+                }
+                return new Search(new Hit(match.template(), rebound.get(), validated.tables()), "SEMANTIC_MATCH");
+            }
+            return new Search(new Hit(match.template(), query, validated.tables()), "EXACT_MATCH");
+        } catch (ApiException | tools.jackson.core.JacksonException invalid) {
+            return new Search(null, "INCOMPATIBLE");
+        }
     }
 
     public boolean active(Hit hit, Version version) {
-        return db.queryForObject(
-                """
+        return db.queryForObject("""
                 select exists(select 1 from sql_templates where template_id=? and status='ACTIVE'
                 and schema_version=? and policy_version=? and sql_template=?)
-                """,
-                Boolean.class,
-                hit.templateId(),
-                version.schema(),
-                version.policy(),
-                hit.query().sql());
+                """, Boolean.class, hit.templateId(), version.schema(), version.policy(), hit.query().sql());
     }
 }

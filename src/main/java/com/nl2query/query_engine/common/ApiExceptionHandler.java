@@ -18,12 +18,12 @@ public class ApiExceptionHandler {
     /**
      * Returns a stable error code and message with the affected query ID when available.
      */
-    record ErrorBody(String code, String message, UUID queryId) {}
+    record ErrorBody(String code, String message, UUID queryId, QueryDiagnostics diagnostics) {}
 
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ErrorBody> problem(ApiException e) {
         return ResponseEntity.status(e.status)
-                .body(new ErrorBody(e.code, e.getMessage(), e.queryId));
+                .body(new ErrorBody(e.code, e.getMessage(), e.queryId, e.diagnostics));
     }
 
     @ExceptionHandler({

@@ -2,7 +2,12 @@ package com.nl2query.query_engine.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
+import java.util.List;
 
 /**
  * Binds the nl2sql configuration to typed settings for database pools, model calls, query limits,
@@ -12,7 +17,9 @@ import java.time.Duration;
 public record QueryEngineProperties(
         Db knowledgeDb,
         Db businessDb,
-        Provider provider,
+        Embedding embedding,
+        Generation generation,
+        Explanation explanation,
         Execution execution,
         Retrieval retrieval,
         Semantic semanticCache,
@@ -22,32 +29,102 @@ public record QueryEngineProperties(
      */
     public record Db(String url, String username, String password, int maxPoolSize) {}
 
-    /**
-     * Configures the model endpoint, credentials, timeouts, and model names. The embedding
-     * identity includes the model, version, and dimensions. A null temperature leaves SQL
-     * generation sampling up to the provider.
-     */
-    public record Provider(
-            String url,
-            String key,
-            String embedding,
-            String version,
-            int dimensions,
-            String model,
-            Double temperature,
-            Duration timeout) {
-        public Provider {
+    /** Built-in IDs remain stable for configuration and existing embedding identities. */
+    public static final class Protocol {
+        private Protocol() {}
+        public static final String OPENAI_COMPATIBLE = "OPENAI_COMPATIBLE";
+        public static final String OLLAMA = "OLLAMA";
+
+        public static String normalize(String id) {
+            if (id == null || !id.matches("[a-zA-Z0-9_-]+"))
+                throw new IllegalArgumentException("Invalid model provider ID");
+            var value = id.toUpperCase(java.util.Locale.ROOT).replace('-', '_');
+            return value.equals("OPENAICOMPATIBLE") ? OPENAI_COMPATIBLE : value;
+        }
+    }
+    public enum Profile {
+        STRUCTURED_JSON(true, false),
+        GENERIC_SQL(false, false),
+        SQLCODER(false, true);
+
+        public final boolean jsonResponse;
+        public final boolean textCompletion;
+
+        Profile(boolean jsonResponse, boolean textCompletion) {
+            this.jsonResponse = jsonResponse;
+            this.textCompletion = textCompletion;
+        }
+
+        public List<String> stopSequences() {
+            return this == SQLCODER ? List.of("\n###", "\\n\\n###", "[/SQL]") : List.of();
+        }
+    }
+
+    public enum ExplanationMode { INLINE, DETERMINISTIC, SEPARATE_MODEL }
+
+    public interface Endpoint {
+        String provider();
+        String url();
+        String key();
+        String model();
+        Duration timeout();
+
+        default boolean configured() {
+            return provider() != null && url() != null && !url().isBlank()
+                    && model() != null && !model().isBlank()
+                    && timeout() != null && timeout().isPositive();
+        }
+    }
+
+    public record Embedding(String provider, String url, String key, String model,
+            Duration timeout, String version, int dimensions, boolean sendDimensions,
+            String questionPrefix, String documentPrefix) implements Endpoint {
+        public Embedding {
+            provider = Protocol.normalize(provider);
+            if (dimensions < 1 || version == null || version.isBlank())
+                throw new IllegalArgumentException("Provide embedding dimensions and a version");
+            questionPrefix = questionPrefix == null ? "" : questionPrefix;
+            documentPrefix = documentPrefix == null ? "" : documentPrefix;
+        }
+
+        // Keep the original local index readable. Never include credentials in an identity.
+        public String identity() {
+            String base = model + ":" + version + ":" + dimensions;
+            if (Protocol.OPENAI_COMPATIBLE.equals(provider) && "http://localhost:11434/v1".equals(url)
+                    && questionPrefix.isEmpty() && documentPrefix.isEmpty() && base.length() <= 100)
+                return base;
+            var material = List.of(provider, url, model, version,
+                    Integer.toString(dimensions), questionPrefix, documentPrefix);
+            try {
+                var hash = MessageDigest.getInstance("SHA-256");
+                for (var value : material) {
+                    hash.update(value.getBytes(StandardCharsets.UTF_8));
+                    hash.update((byte) 0);
+                }
+                return "embedding:" + HexFormat.of().formatHex(hash.digest());
+            } catch (NoSuchAlgorithmException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+    }
+
+    public record Generation(String provider, String url, String key, String model,
+            Duration timeout, Profile profile, Double temperature, int maxTokens) implements Endpoint {
+        public Generation {
+            provider = Protocol.normalize(provider);
+            if (profile == null || maxTokens < 1)
+                throw new IllegalArgumentException("Provide a generation profile and positive max-tokens");
             if (temperature != null
                     && (!Double.isFinite(temperature) || temperature < 0 || temperature > 2))
-                throw new IllegalArgumentException("nl2sql.provider.temperature must be between 0 and 2");
+                throw new IllegalArgumentException("Model temperature must be between 0 and 2");
         }
+    }
 
-        public String identity() {
-            return embedding + ":" + version + ":" + dimensions;
-        }
-
-        public boolean configured() {
-            return !key.isBlank() && !embedding.isBlank() && !model.isBlank();
+    public record Explanation(ExplanationMode mode, Generation generator) {
+        public Explanation {
+            if (mode == null || mode == ExplanationMode.SEPARATE_MODEL && (generator == null
+                    || !generator.configured() || generator.profile() != Profile.STRUCTURED_JSON))
+                throw new IllegalArgumentException("Separate explanations require a configured JSON generator");
         }
     }
 
@@ -71,11 +148,16 @@ public record QueryEngineProperties(
      */
     public record Retrieval(int topK, int maxContextChars) {}
 
-    /**
-     * Controls exact and semantic template lookup, candidate count, and the minimum similarity
-     * threshold.
-     */
-    public record Semantic(boolean enabled, boolean exactEnabled, int topK, double minSimilarity) {}
+    /** Both thresholds use cosine similarity. A reusable query must also qualify as an example. */
+    public record Semantic(boolean enabled, boolean exactEnabled, int topK,
+            double minSimilarity, double exampleRetrievalThreshold) {
+        public Semantic {
+            if (topK < 1 || !(0 <= exampleRetrievalThreshold
+                    && exampleRetrievalThreshold <= minSimilarity && minSimilarity <= 1))
+                throw new IllegalArgumentException(
+                        "Require positive semantic-cache.top-k and 0 <= example-retrieval-threshold <= min-similarity <= 1");
+        }
+    }
 
     /**
      * Sets the Redis session idle timeout and maximum number of retained messages.

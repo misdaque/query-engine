@@ -27,7 +27,7 @@ public class SchemaSynchronizationService {
     private final TransactionTemplate tx;
     private final SchemaIngestionService metadata;
     private final EmbeddingService embeddings;
-    private final QueryEngineProperties.Provider model;
+    private final QueryEngineProperties.Embedding model;
     private final JsonMapper json;
 
     public SchemaSynchronizationService(
@@ -41,7 +41,7 @@ public class SchemaSynchronizationService {
         tx = new TransactionTemplate(manager);
         this.metadata = metadata;
         this.embeddings = embeddings;
-        model = settings.provider();
+        model = settings.embedding();
         this.json = json;
     }
 
@@ -85,16 +85,26 @@ public class SchemaSynchronizationService {
             throw ApiException.unavailable("Database vector dimensions do not match configuration");
     }
 
+    // Before independent model configuration the fingerprint also covered the vector identity.
+    // Recognize those catalogs without forcing a new schema version on the first model change.
+    private boolean sameSchema(Active active, String snapshot, String fingerprint) {
+        if (fingerprint.equals(active.fingerprint())) return true;
+        if (active.fingerprint() == null) return false;
+        return db.queryForList("""
+                select distinct embedding_model_version from schema_embeddings where schema_version=?
+                """, String.class, active.version()).stream()
+                .anyMatch(identity -> hash(snapshot + identity).equals(active.fingerprint()));
+    }
+
     public synchronized Report sync() {
         checkDimensions();
         var snapshot = metadata.extract();
         var active = current();
-        String fingerprint = hash(snapshot.toString() + model.identity());
+        String fingerprint = hash(snapshot.toString());
         int count = snapshot.chunks().size();
         int columns = snapshot.chunks().stream().mapToInt(c -> c.columns().size()).sum();
-        if (fingerprint.equals(active.fingerprint())
-                && active.tables() == count
-                && active.chunks() == count)
+        boolean same = active.tables() == count && sameSchema(active, snapshot.toString(), fingerprint);
+        if (same && active.chunks() == count)
             return new Report(active.version(), count, columns, count, true);
         var vectors = vectorsFor(snapshot, active);
         return tx.execute(
@@ -103,6 +113,17 @@ public class SchemaSynchronizationService {
                     if (!current().equals(active))
                         throw new ApiException(409, "CONCURRENT_SYNC", "Schema changed. Retry sync.");
                     long version = active.version();
+                    if (same) {
+                        // Keep other models' indexes available for rollback. The current identity
+                        // scopes all retrieval, feedback and cache reads.
+                        var ids = new HashMap<String, UUID>();
+                        db.query("""
+                                select schema_name||'.'||physical_name,table_id from schema_catalog
+                                where schema_version=?
+                                """, rs -> { ids.put(rs.getString(1), rs.getObject(2, UUID.class)); }, version);
+                        saveVectors(snapshot, vectors, version, ids);
+                        return new Report(version, count, columns, count, false);
+                    }
                     boolean bootstrap =
                             version == 1 && active.tables() == 0 && active.chunks() == 0;
                     if (!bootstrap) {
@@ -159,7 +180,6 @@ public class SchemaSynchronizationService {
 
     private void save(Snapshot snapshot, List<String> vectors, long version) {
         var ids = new HashMap<String, UUID>();
-        int index = 0;
         for (Chunk chunk : snapshot.chunks()) {
             var parts = chunk.table().split("[.]");
             UUID id = UUID.randomUUID();
@@ -199,20 +219,8 @@ public class SchemaSynchronizationService {
                             + " (?,?,true,'GENERATED')",
                         id,
                         alias);
-            db.update(
-                    """
-                    insert into schema_embeddings(table_id,chunk_type,business_domain,content,embedding,metadata,chunk_hash,schema_version,embedding_model_version)
-                    values (?,'TABLE',?,?,cast(? as vector),cast(? as jsonb),?,?,?)
-                    """,
-                    id,
-                    chunk.domain(),
-                    chunk.text(),
-                    vectors.get(index++),
-                    json.writeValueAsString(Map.of("table", chunk.table())),
-                    hash(chunk.text()),
-                    version,
-                    model.identity());
         }
+        saveVectors(snapshot, vectors, version, ids);
         snapshot.constraints()
                 .forEach(
                         (link, name) ->
@@ -231,16 +239,26 @@ public class SchemaSynchronizationService {
                                                                 link.sourceColumn(),
                                                                 "targetColumn",
                                                                 link.targetColumn())))));
-        if (snapshot.chunks().stream().noneMatch(chunk -> chunk.table().equals(StudentPercentage.TABLE)
-                && supportsPercentage(chunk.columns()))) return;
-        db.update(
-                """
-                insert into business_metric(metric_name,business_domain,description,calculation_definition,sql_expression,
-                  required_tables,required_columns,grouping_definition,is_approved,schema_version)
-                values ('student_percentage','Education','Percentage of total possible marks','Total obtained divided by total possible times 100',
-                  ?,'["academic.marks","academic.student"]','["marks_obtained","max_marks"]','["student_id"]',true,?)
-                """,
-                StudentPercentage.EXPRESSION,
-                version);
+    }
+
+    private void saveVectors(Snapshot snapshot, List<String> vectors, long version, Map<String, UUID> ids) {
+        int index = 0;
+        for (Chunk chunk : snapshot.chunks()) {
+            db.update(
+                    """
+                    insert into schema_embeddings(table_id,chunk_type,business_domain,content,embedding,metadata,chunk_hash,schema_version,embedding_model_version)
+                    values (?,'TABLE',?,?,cast(? as vector),cast(? as jsonb),?,?,?)
+                    on conflict(chunk_hash,schema_version,embedding_model_version) do update
+                    set embedding=excluded.embedding,is_active=true
+                    """,
+                    ids.get(chunk.table()),
+                    chunk.domain(),
+                    chunk.text(),
+                    vectors.get(index++),
+                    json.writeValueAsString(Map.of("table", chunk.table())),
+                    hash(chunk.text()),
+                    version,
+                    model.identity());
+        }
     }
 }

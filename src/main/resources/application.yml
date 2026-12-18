@@ -21,6 +21,7 @@ springdoc:
     path: /swagger-ui.html
     validator-url: ""
 nl2sql:
+  vocabulary: classpath:demo-vocabulary.properties
   knowledge-db:
     url: ${NL2SQL_KNOWLEDGE_URL:jdbc:postgresql://localhost:5432/nl2ql}
     username: ${NL2SQL_DB_USER:postgres}
@@ -31,15 +32,6 @@ nl2sql:
     username: ${NL2SQL_BUSINESS_USER:${NL2SQL_DB_USER:postgres}}
     password: ${NL2SQL_BUSINESS_PASSWORD:${NL2SQL_DB_PASSWORD:}}
     max-pool-size: 5
-  #  provider:
-  #    url: ${NL2SQL_PROVIDER_URL:https://api.openai.com/v1}
-  #    key: <key>
-  #    embedding: ${NL2SQL_EMBEDDING_MODEL:text-embedding-3-small}
-  #    version: ${NL2SQL_EMBEDDING_VERSION:v1}
-  #    dimensions: ${NL2SQL_EMBEDDING_DIM:1536}
-  #    model: ${NL2SQL_LLM_MODEL:gpt-5.6-terra}
-  #    temperature: ${NL2SQL_LLM_TEMPERATURE:}  # Omit for models without custom sampling.
-  #    timeout: 30s
   execution:
     max-rows: 1000
     statement-timeout-ms: 3000
@@ -48,18 +40,42 @@ nl2sql:
     max-context-chars: 10000
   semantic-cache:
     enabled: true
-    exact-enabled: false
-    top-k: 5
+    exact-enabled: true
+    top-k: 3
     min-similarity: 0.90
+    example-retrieval-threshold: 0.80
   session:
     idle-ttl: 30m
     max-messages: 100
-  provider:
-    url: http://localhost:11434/v1
-    key: ollama
-    embedding: qwen3-embedding:4b
-    version: v1
-    dimensions: 1536
-    model: qwen2.5-coder:7b
-    temperature: ${NL2SQL_LLM_TEMPERATURE:0.0}
-    timeout: 120s
+  # Old nl2sql.provider.* overrides remain fallbacks during migration.
+  embedding:
+    provider: OPENAI_COMPATIBLE
+    url: ${nl2sql.provider.url:http://localhost:11434/v1}
+    key: ${nl2sql.provider.key:ollama}
+    model: ${nl2sql.provider.embedding:qwen3-embedding:4b}
+    version: ${nl2sql.provider.version:v1}
+    dimensions: ${nl2sql.provider.dimensions:1536}
+    send-dimensions: true
+    timeout: ${nl2sql.provider.timeout:120s}
+    question-prefix: ""
+    document-prefix: ""
+  generation:
+    provider: OPENAI_COMPATIBLE
+    url: ${nl2sql.provider.url:http://localhost:11434/v1}
+    key: ${nl2sql.provider.key:ollama}
+    model: ${nl2sql.provider.model:${NL2SQL_LLM_MODEL:qwen2.5-coder:14b}}
+    profile: STRUCTURED_JSON
+    temperature: ${nl2sql.provider.temperature:${NL2SQL_LLM_TEMPERATURE:0.0}}
+    max-tokens: 1500
+    timeout: ${nl2sql.provider.timeout:120s}
+  explanation:
+    mode: INLINE
+    generator:
+      provider: OPENAI_COMPATIBLE
+      url: http://localhost:11434/v1
+      key: ollama
+      model: qwen2.5-coder:14b
+      profile: STRUCTURED_JSON
+      temperature: 0.0
+      max-tokens: 250
+      timeout: 60s

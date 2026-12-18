@@ -13,6 +13,7 @@ import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -47,7 +48,7 @@ class SchemaDiscoveryTest {
                             END LOOP;
                         END $$
                         """);
-                var snapshot = new SchemaIngestionService(business).extract();
+                var snapshot = new SchemaIngestionService(business, null).extract();
                 assertThat(snapshot.chunks().stream()
                         .filter(chunk -> chunk.table().startsWith("scale_test."))).hasSize(1000);
             } finally {
@@ -61,13 +62,15 @@ class SchemaDiscoveryTest {
         try (var business = testPool("b"); var knowledge = testPool("k")) {
             business.getConnection().setAutoCommit(false);
             var ddl = new JdbcTemplate(business);
-            var discovery = new SchemaIngestionService(business);
+            var discovery = new SchemaIngestionService(business, new ClassPathResource("demo-vocabulary.properties"));
             var db = new JdbcTemplate(knowledge);
             var tx = new JdbcTransactionManager(knowledge);
             var config = mock(QueryEngineProperties.class);
-            when(config.provider()).thenReturn(new QueryEngineProperties.Provider(
-                    "", "", "fixture", "v1", 1536, "unused", null, null));
+            when(config.embedding()).thenReturn(new QueryEngineProperties.Embedding(
+                    QueryEngineProperties.Protocol.OPENAI_COMPATIBLE, "local", "", "fixture",
+                    java.time.Duration.ofSeconds(1), "v1", 1536, true, "", ""));
             when(config.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000));
+            when(config.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
             var retrieval = new QueryContextRetriever(
                     db, config, new SqlValidator(), mock(QueryAuditService.class));
             var catalog = new SchemaCatalogRepository(db, config);
@@ -100,13 +103,34 @@ class SchemaDiscoveryTest {
                     var report = sync.sync();
                     assertThat(sync.sync().unchanged()).isTrue();
                     var original = catalog.access(catalog.version());
+                    // Simulate an existing installation, then swap only the embedding model.
+                    var first = config.embedding();
+                    db.update("update schema_version set schema_fingerprint=? where status='ACTIVE'",
+                            SchemaIngestionService.hash(snapshot.toString() + first.identity()));
+                    when(config.embedding()).thenReturn(new QueryEngineProperties.Embedding(
+                            first.provider(), first.url(), "", "another-model", first.timeout(),
+                            "v1", first.dimensions(), true, "", ""));
+                    var second = new SchemaSynchronizationService(db, tx, discovery, vectors, config, new JsonMapper());
+                    var otherCatalog = new SchemaCatalogRepository(db, config);
+                    assertThatThrownBy(() -> retrieval.retrieve("Show invoices", fixture,
+                            otherCatalog.access(otherCatalog.version()), false)).isInstanceOf(ApiException.class);
+                    var indexed = second.sync();
+                    assertThat(indexed.schemaVersion()).isEqualTo(report.schemaVersion());
+                    assertThat(indexed.unchanged()).isFalse();
+                    assertThat(second.sync().unchanged()).isTrue();
+                    assertThat(sync.sync().unchanged()).isTrue();
+                    assertThat(retrieval.retrieve("Show invoices", fixture,
+                            otherCatalog.access(otherCatalog.version()), false).access().columns())
+                            .containsKey("billing.invoices");
+                    when(config.embedding()).thenReturn(first);
                     assertThat(original.primaryKey("billing.buyers")).contains("id");
                     assertThat(original.primaryKey("billing.invoices")).isEmpty();
                     assertThat(original.primaryKey("billing.pairs")).isEmpty();
                     assertThat(original.joins()).noneMatch(link -> link.source().equals("billing.details"));
                     assertThat(original.joins()).contains(
                             new SchemaLink("billing.invoices", "billing.buyers", "buyer_id", "id"));
-                    assertThat(original.percentage()).isTrue();
+                    assertThat(db.queryForObject("select count(*) from business_metric where schema_version=?",
+                            Integer.class, report.schemaVersion())).isZero();
                     assertThat(retrieval.retrieve("Show invoices and receipts", fixture, original, true)
                             .access().columns()).containsOnlyKeys("billing.buyers", "billing.invoices", "public.receipts");
                     assertThat(retrieval.retrieve("Count staff members", fixture, original, true)
@@ -135,7 +159,7 @@ class SchemaDiscoveryTest {
                     var last = catalog.access(catalog.version());
                     assertThat(last.columns()).doesNotContainKey("billing.invoices");
                     assertThat(last.joins()).noneMatch(link -> link.source().equals("billing.invoices"));
-                    assertThat(last.percentage()).isFalse();
+                    assertThat(last.columns().get("academic.marks")).doesNotContainKey("marks_obtained");
                 });
             } finally {
                 business.getConnection().rollback();

@@ -22,6 +22,7 @@ import java.util.*;
 public class QueryContextRetriever {
     private final JdbcTemplate db;
     private final QueryEngineProperties.Retrieval config;
+    private final QueryEngineProperties.Semantic semantic;
     private final SqlValidator validator;
     private final QueryAuditService history;
 
@@ -34,13 +35,21 @@ public class QueryContextRetriever {
         this.history = history;
         this.db = db;
         config = settings.retrieval();
+        semantic = settings.semanticCache();
     }
 
     /**
      * Passes the selected schema permissions, matching chunk IDs, and approved SQL examples to
      * the generation workflow.
      */
-    public record Context(Access access, List<UUID> chunks, List<String> examples) {}
+    public record Context(Access access, List<UUID> chunks, List<Candidate> candidates) {
+        // Prompts receive only distinct SQL templates, never prior questions or bindings.
+        public List<String> examples() {
+            return candidates.stream().map(Candidate::sql).distinct().toList();
+        }
+    }
+
+    public record Candidate(UUID templateId, String question, String sql, double similarity) {}
 
     /**
      * Carries verified aliases found in the question alongside each candidate table.
@@ -98,37 +107,45 @@ public class QueryContextRetriever {
         if (chunks.stream().filter(c -> matches.contains(c.table())).map(Chunk::domain).distinct().count() > 1
                 && !connected(matches, scoped.joins()))
             throw new ApiException(
-                    422, "CLARIFICATION_REQUIRED", "Which business domain should be queried?");
+                    422, "CLARIFICATION_REQUIRED", "UNRELATED_DOMAINS",
+                    "I couldn't connect these business areas using the available relationships. Which area should I query first?");
         var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
         if (!includeExamples) return new Context(scoped, ids, List.of());
         var candidates =
                 db.queryForList(
                         """
-                        select t.sql_template,e.source_query_id,h.user_id from query_embeddings e join sql_templates t using(template_id)
+                        select t.template_id,t.sql_template,e.original_question,e.source_query_id,h.user_id,
+                               1-(e.embedding <=> q.input) as similarity
+                        from query_embeddings e join sql_templates t using(template_id)
                         join query_history h on h.query_id=e.source_query_id and h.execution_status='SUCCESS'
+                        cross join (select cast(? as vector) as input) q
                         where t.status in ('ACTIVE','EXAMPLE_ONLY') and t.schema_version=? and t.policy_version=?
-                        and e.embedding_model_version=? and 1-(e.embedding <=> cast(? as vector))>0.75
-                        order by e.embedding <=> cast(? as vector) limit 3
+                        and e.embedding_model_version=? and 1-(e.embedding <=> q.input) >= ?
+                        order by e.embedding <=> q.input,e.embedding_id limit ?
                         """,
+                        vector,
                         v.schema(),
                         v.policy(),
                         v.model(),
-                        vector,
-                        vector);
-        var examples = new LinkedHashSet<String>();
+                        semantic.exampleRetrievalThreshold(),
+                        semantic.topK());
+        var validatedCandidates = new ArrayList<Candidate>();
         for (var row : candidates) {
             try {
                 var source =
                         history.get((UUID) row.get("source_query_id"), (String) row.get("user_id"));
                 if (source.executed() == null
-                        || !source.executed().sql().equals(row.get("sql_template"))) continue;
+                        || !source.executed().sql().equals(row.get("sql_template"))) {
+                    continue;
+                }
                 validator.validate(source.executed(), scoped);
-                examples.add(source.executed().sql());
-            } catch (ApiException ignored) {
-                // A revoked column or an unrelated example cannot enter this prompt.
+                validatedCandidates.add(new Candidate((UUID) row.get("template_id"),
+                        (String) row.get("original_question"), source.executed().sql(),
+                        ((Number) row.get("similarity")).doubleValue()));
+            } catch (ApiException rejected) {
             }
         }
-        return new Context(scoped, ids, List.copyOf(examples));
+        return new Context(scoped, ids, List.copyOf(validatedCandidates));
     }
 
     // Match "staff members" before "members". An independent mention of the shorter
