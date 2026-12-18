@@ -11,6 +11,8 @@ import com.nl2query.query_engine.model.EmbeddingService;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.security.IntentGuard;
+import com.nl2query.query_engine.usage.TokenUsageCollector;
+import com.nl2query.query_engine.usage.TokenUsageSummary.*;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -101,6 +103,7 @@ public class ChatOrchestrator {
     }
 
     private static final class Trace {
+        final TokenUsageCollector usage = new TokenUsageCollector();
         final UUID queryId;
         String stage = "SESSION";
         int attempts;
@@ -111,7 +114,7 @@ public class ChatOrchestrator {
         }
 
         QueryDiagnostics snapshot(boolean failed) {
-            return new QueryDiagnostics(attempts, failures, failed ? stage : null);
+            return new QueryDiagnostics(attempts, failures, failed ? stage : null, usage.snapshot());
         }
     }
 
@@ -155,8 +158,7 @@ public class ChatOrchestrator {
             trace.stage = "INTENT";
             guard.check(question);
             trace.stage = "RETRIEVAL";
-            response = run(user, id, parent, version, question, correction, start,
-                    readSemanticCache && settings.semanticCache().enabled(), trace);
+            response = run(user, id, parent, version, question, correction, start, readSemanticCache, trace);
         } catch (RuntimeException failure) {
             ApiException problem =
                     failure instanceof ApiException p ? p : ApiException.unavailable("Query processing");
@@ -214,6 +216,7 @@ public class ChatOrchestrator {
                             response.source()));
         } catch (ApiException p) {
             p.queryId = id;
+            p.diagnostics = trace.snapshot(false);
             throw p;
         }
         return response;
@@ -227,7 +230,9 @@ public class ChatOrchestrator {
             String question,
             SqlGenerator.Correction correction,
             long start,
-            boolean readCache, Trace trace) {
+            boolean requestedCache, Trace trace) {
+        var config = settings.semanticCache();
+        boolean readCache = requestedCache && config.enabled();
         var diagnostics = new LinkedHashMap<String, Object>();
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
@@ -235,7 +240,7 @@ public class ChatOrchestrator {
         SqlTemplateCache.Search search;
         if (readCache && parent == null) {
             search = timed(diagnostics, "semanticSearchMs",
-                    () -> cache.search(user, question, access));
+                    () -> cache.search(question, access));
         } else {
             diagnostics.put("semanticSearchMs", 0L);
             search = SqlTemplateCache.Search.disabled();
@@ -243,14 +248,18 @@ public class ChatOrchestrator {
         diagnostics.put("semanticCandidates", List.of());
         QueryContextRetriever.Context context;
         if (search.hit() == null) {
-            String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
-            context = timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access, readCache));
+            trace.usage.embeddingCache(EmbeddingCache.MISS);
+            var embedding = timed(diagnostics, "embeddingMs",
+                    () -> embeddings.lookup(question, trace.usage.recorder(Operation.QUESTION_EMBEDDING)));
+            if (embedding.cacheHit()) trace.usage.embeddingCache(EmbeddingCache.HIT);
+            context = timed(diagnostics, "ragMs",
+                    () -> retrieval.retrieve(question, embedding.vector(), access, readCache));
             diagnostics.put("selectedChunks", context.chunks());
             diagnostics.put("semanticCandidates", context.candidates().stream()
                     .map(c -> Map.of("templateId", c.templateId(), "similarity", c.similarity())).toList());
             // A conflicting or invalid exact approval must still force fresh generation.
             if (readCache && parent == null && "MISS".equals(search.outcome())) {
-                search = timed(diagnostics, "semanticSearchMs", () -> cache.searchSimilar(user, question, context));
+                search = timed(diagnostics, "semanticSearchMs", () -> cache.searchSimilar(question, context));
             }
         } else {
             context = null;
@@ -263,12 +272,13 @@ public class ChatOrchestrator {
         String source;
         Executed executed;
         if (hit != null) {
-            source = search.similarity() == null ? "EXACT_CACHE" : "SEMANTIC_CACHE";
+            source = "EXACT_MATCH".equals(search.outcome()) ? "EXACT_CACHE" : "SEMANTIC_CACHE";
             var selected = hit.tables();
             diagnostics.put("selectedTables", selected);
             diagnostics.put("generationAttempts", 0);
             diagnostics.put("exampleCount", 0);
-            if (!cache.active(hit, version)) throw stale();
+            boolean active = cache.active(hit, version);
+            if (!active) throw stale();
             executed = execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
@@ -288,6 +298,8 @@ public class ChatOrchestrator {
         UUID template = hit == null ? null : hit.templateId();
         trace.stage = "AUDIT";
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
+        var snapshot = trace.snapshot(false);
+        diagnostics.put("tokenUsage", snapshot.tokenUsage());
         history.success(
                 id,
                 parent,
@@ -297,7 +309,7 @@ public class ChatOrchestrator {
                 hit == null ? settings.generation().model() : null,
                 query,
                 executed.explanation(),
-                trace.snapshot(false),
+                snapshot,
                 result.rows().size(),
                 (long) diagnostics.get("executionMs"),
                 elapsed(start));
@@ -334,7 +346,8 @@ public class ChatOrchestrator {
             diagnostics.put("generationAttempts", attempt);
             try {
                 var candidate = timed(diagnostics, "generationMs",
-                        () -> generator.generate(question, context, correction, feedback));
+                        () -> generator.generate(question, context, correction, feedback,
+                                trace.usage.recorder(Operation.SQL_GENERATION)));
                 return execute(question, candidate, context.access().version(), context.access().columns().keySet(),
                         diagnostics, trace);
             } catch (SqlCandidateException failure) {
@@ -363,7 +376,8 @@ public class ChatOrchestrator {
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
         BusinessRationale rationale = null;
         try {
-            rationale = rationales.rationale(question, query, candidate.rationale());
+            rationale = rationales.rationale(question, query, candidate.rationale(),
+                    trace.usage.recorder(Operation.QUERY_EXPLANATION));
         } catch (RuntimeException unavailable) {
             diagnostics.put("rationaleUnavailable", true);
         }

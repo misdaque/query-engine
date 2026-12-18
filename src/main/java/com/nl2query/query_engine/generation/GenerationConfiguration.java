@@ -26,9 +26,9 @@ class GenerationConfiguration {
     RationaleProvider rationaleProvider(QueryEngineProperties settings, ModelConfiguration clients, JsonMapper json) {
         var config = settings.explanation();
         return switch (config.mode()) {
-            case INLINE -> (question, query, inline) -> inline;
-            case DETERMINISTIC -> (question, query, inline) -> null;
-            case SEPARATE_MODEL -> new SeparateRationaleProvider(clients.textProvider(config.generator()), json);
+            case INLINE -> (question, query, inline, usage) -> inline;
+            case DETERMINISTIC -> (question, query, inline, usage) -> null;
+            case SEPARATE_MODEL -> new SeparateRationaleProvider(clients.explanationProvider(config.generator()), json);
         };
     }
 }

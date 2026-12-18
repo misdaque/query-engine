@@ -1,34 +1,28 @@
 package com.nl2query.query_engine.model;
 
+import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.config.QueryEngineProperties.*;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-import tools.jackson.databind.json.JsonMapper;
-
-/** Bind protocols independently. No provider is selected by inspecting a model name. */
+/** Resolve adapters once per role. The recorder is supplied separately on every invocation. */
 @Configuration(proxyBeanMethods = false)
 public class ModelConfiguration {
-    private final JsonMapper json;
+    private final ModelProviderRegistry providers;
 
-    public ModelConfiguration(JsonMapper json) {
-        this.json = json;
-    }
-
-    private ModelClient client(Endpoint endpoint) {
-        return switch (endpoint.provider()) {
-            case OPENAI_COMPATIBLE -> new OpenAiCompatibleClient(endpoint, json);
-            case OLLAMA -> new OllamaClient(endpoint, json);
-        };
+    public ModelConfiguration(ModelProviderRegistry providers) {
+        this.providers = providers;
     }
 
     @Bean
     public EmbeddingProvider embeddingProvider(QueryEngineProperties settings) {
         var config = settings.embedding();
-        var client = client(config);
-        return inputs -> client.embed(config, inputs);
+        var factory = providers.embedding(config);
+        if (!factory.configured(config))
+            return (inputs, usage) -> { throw ApiException.unavailable("Model configuration"); };
+        return MeteredProviders.embedding(config, factory.create(config));
     }
 
     @Bean
@@ -37,7 +31,15 @@ public class ModelConfiguration {
     }
 
     public SqlGenerationProvider textProvider(Generation config) {
-        var client = client(config);
-        return (instructions, input) -> client.generate(config, instructions, input);
+        var factory = providers.generation(config);
+        if (!factory.configured(config))
+            return (instructions, input, usage) -> { throw ApiException.unavailable("Model configuration"); };
+        return MeteredProviders.generation(config, factory.create(config));
+    }
+
+    public SqlGenerationProvider explanationProvider(Generation config) {
+        if (!providers.generation(config).configured(config))
+            throw new IllegalArgumentException("Configure the separate explanation model");
+        return textProvider(config);
     }
 }

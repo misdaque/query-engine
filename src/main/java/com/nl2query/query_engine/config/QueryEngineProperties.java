@@ -29,7 +29,19 @@ public record QueryEngineProperties(
      */
     public record Db(String url, String username, String password, int maxPoolSize) {}
 
-    public enum Protocol { OPENAI_COMPATIBLE, OLLAMA }
+    /** Built-in IDs remain stable for configuration and existing embedding identities. */
+    public static final class Protocol {
+        private Protocol() {}
+        public static final String OPENAI_COMPATIBLE = "OPENAI_COMPATIBLE";
+        public static final String OLLAMA = "OLLAMA";
+
+        public static String normalize(String id) {
+            if (id == null || !id.matches("[a-zA-Z0-9_-]+"))
+                throw new IllegalArgumentException("Invalid model provider ID");
+            var value = id.toUpperCase(java.util.Locale.ROOT).replace('-', '_');
+            return value.equals("OPENAICOMPATIBLE") ? OPENAI_COMPATIBLE : value;
+        }
+    }
     public enum Profile {
         STRUCTURED_JSON(true, false),
         GENERIC_SQL(false, false),
@@ -51,7 +63,7 @@ public record QueryEngineProperties(
     public enum ExplanationMode { INLINE, DETERMINISTIC, SEPARATE_MODEL }
 
     public interface Endpoint {
-        Protocol provider();
+        String provider();
         String url();
         String key();
         String model();
@@ -60,15 +72,15 @@ public record QueryEngineProperties(
         default boolean configured() {
             return provider() != null && url() != null && !url().isBlank()
                     && model() != null && !model().isBlank()
-                    && timeout() != null && timeout().isPositive()
-                    && (provider() == Protocol.OLLAMA || key() != null && !key().isBlank());
+                    && timeout() != null && timeout().isPositive();
         }
     }
 
-    public record Embedding(Protocol provider, String url, String key, String model,
+    public record Embedding(String provider, String url, String key, String model,
             Duration timeout, String version, int dimensions, boolean sendDimensions,
             String questionPrefix, String documentPrefix) implements Endpoint {
         public Embedding {
+            provider = Protocol.normalize(provider);
             if (dimensions < 1 || version == null || version.isBlank())
                 throw new IllegalArgumentException("Provide embedding dimensions and a version");
             questionPrefix = questionPrefix == null ? "" : questionPrefix;
@@ -78,10 +90,10 @@ public record QueryEngineProperties(
         // Keep the original local index readable. Never include credentials in an identity.
         public String identity() {
             String base = model + ":" + version + ":" + dimensions;
-            if (provider == Protocol.OPENAI_COMPATIBLE && "http://localhost:11434/v1".equals(url)
+            if (Protocol.OPENAI_COMPATIBLE.equals(provider) && "http://localhost:11434/v1".equals(url)
                     && questionPrefix.isEmpty() && documentPrefix.isEmpty() && base.length() <= 100)
                 return base;
-            var material = List.of(provider.name(), url, model, version,
+            var material = List.of(provider, url, model, version,
                     Integer.toString(dimensions), questionPrefix, documentPrefix);
             try {
                 var hash = MessageDigest.getInstance("SHA-256");
@@ -96,9 +108,10 @@ public record QueryEngineProperties(
         }
     }
 
-    public record Generation(Protocol provider, String url, String key, String model,
+    public record Generation(String provider, String url, String key, String model,
             Duration timeout, Profile profile, Double temperature, int maxTokens) implements Endpoint {
         public Generation {
+            provider = Protocol.normalize(provider);
             if (profile == null || maxTokens < 1)
                 throw new IllegalArgumentException("Provide a generation profile and positive max-tokens");
             if (temperature != null

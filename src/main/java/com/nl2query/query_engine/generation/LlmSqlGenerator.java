@@ -1,9 +1,10 @@
 package com.nl2query.query_engine.generation;
 
-import com.nl2query.query_engine.execution.SqlCandidateException;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
+import com.nl2query.query_engine.execution.SqlCandidateException;
 import com.nl2query.query_engine.model.SqlGenerationProvider;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
+import com.nl2query.query_engine.usage.TokenUsageRecorder;
 
 import org.springframework.stereotype.Service;
 
@@ -21,9 +22,9 @@ public class LlmSqlGenerator implements SqlGenerator {
     }
 
     public Candidate generate(String question, Context context,
-            SqlGenerator.Correction correction, Set<Reason> feedback) {
+            SqlGenerator.Correction correction, Set<Reason> feedback, TokenUsageRecorder usage) {
         var prompt = strategy.prompt(question, context, correction, feedback);
-        String response = provider.generate(prompt.instructions(), prompt.input() + prompt.prefix());
+        String response = provider.generate(prompt.instructions(), prompt.input() + prompt.prefix(), usage);
         if (response == null || response.isBlank()) throw SqlCandidateException.emptyResponse();
         return strategy.parse(prompt.complete(response), context);
     }

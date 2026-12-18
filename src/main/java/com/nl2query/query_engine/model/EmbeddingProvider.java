@@ -1,5 +1,7 @@
 package com.nl2query.query_engine.model;
 
+import com.nl2query.query_engine.usage.TokenUsageRecorder;
+
 import java.util.List;
 
 /**
@@ -7,5 +9,9 @@ import java.util.List;
  * in the same order as the request.
  */
 public interface EmbeddingProvider {
-    List<float[]> embed(List<String> inputs);
+    List<float[]> embed(List<String> inputs, TokenUsageRecorder usage);
+
+    default List<float[]> embed(List<String> inputs) {
+        return embed(inputs, TokenUsageRecorder.NONE);
+    }
 }

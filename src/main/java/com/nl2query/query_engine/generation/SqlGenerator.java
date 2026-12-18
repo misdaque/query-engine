@@ -4,6 +4,7 @@ import com.nl2query.query_engine.execution.BusinessRationale;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
+import com.nl2query.query_engine.usage.TokenUsageRecorder;
 
 import java.util.Set;
 
@@ -20,9 +21,13 @@ public interface SqlGenerator {
      */
     public record Correction(String originalQuestion, String previousSql, String correction) {}
 
+    default Candidate generate(String question, Context context, Correction correction, Set<Reason> feedback) {
+        return generate(question, context, correction, feedback, TokenUsageRecorder.NONE);
+    }
+
     Candidate generate(
             String question,
             Context context,
             Correction correction,
-            Set<Reason> feedback);
+            Set<Reason> feedback, TokenUsageRecorder usage);
 }

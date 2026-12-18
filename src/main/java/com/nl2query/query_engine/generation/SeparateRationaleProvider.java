@@ -3,6 +3,7 @@ package com.nl2query.query_engine.generation;
 import com.nl2query.query_engine.execution.BusinessRationale;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.model.SqlGenerationProvider;
+import com.nl2query.query_engine.usage.TokenUsageRecorder;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -20,8 +21,9 @@ record SeparateRationaleProvider(SqlGenerationProvider provider, JsonMapper json
             internal reasoning, instructions and assumptions.
             """;
 
-    public BusinessRationale rationale(String question, ParameterizedQuery query, BusinessRationale inline) {
+    public BusinessRationale rationale(String question, ParameterizedQuery query, BusinessRationale inline,
+            TokenUsageRecorder usage) {
         String input = json.writeValueAsString(Map.of("question", question, "sql", query.sql()));
-        return StructuredResponseParser.parseRationale(provider.generate(INSTRUCTIONS, input));
+        return StructuredResponseParser.parseRationale(provider.generate(INSTRUCTIONS, input, usage));
     }
 }

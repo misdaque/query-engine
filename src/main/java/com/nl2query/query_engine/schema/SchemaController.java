@@ -1,6 +1,7 @@
 package com.nl2query.query_engine.schema;
 
 import com.nl2query.query_engine.config.QueryEngineProperties;
+import com.nl2query.query_engine.model.ModelProviderRegistry;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
@@ -22,13 +23,16 @@ public class SchemaController {
     private final SchemaSynchronizationService sync;
     private final QueryEngineProperties config;
     private final StringRedisTemplate redis;
+    private final ModelProviderRegistry providers;
 
     public SchemaController(
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate knowledge,
             @Qualifier("businessJdbcTemplate") JdbcTemplate business,
             QueryEngineProperties config,
             StringRedisTemplate redis,
+            ModelProviderRegistry providers,
             SchemaSynchronizationService sync) {
+        this.providers = providers;
         this.sync = sync;
         this.knowledge = knowledge;
         this.business = business;
@@ -101,7 +105,8 @@ public class SchemaController {
         result.put("generationProvider", config.generation().provider());
         result.put("generationProfile", config.generation().profile());
         result.put("explanationMode", config.explanation().mode());
-        result.put("providerConfigured", config.embedding().configured() && config.generation().configured());
+        result.put("providerConfigured", providers.embedding(config.embedding()).configured(config.embedding())
+                && providers.generation(config.generation()).configured(config.generation()));
         return result;
     }
 }

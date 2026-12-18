@@ -67,6 +67,7 @@ async function api(path, data) {
     const error = new Error(result?.message || 'The query service is unavailable. Check the connection and try again.');
     error.code = result?.code;
     error.queryId = result?.queryId;
+    error.diagnostics = result?.diagnostics;
     throw error;
   }
   return result;
@@ -169,14 +170,51 @@ function replyTo(turn) {
   input.focus();
 }
 
-function heading(title, subtitle) {
+function heading(title, subtitle, usage) {
   const node = el('div', null, 'answer');
   const logo = el('img');
   logo.src = 'mark.svg';
   logo.alt = '';
   node.append(logo, title);
   if (subtitle) node.append(el('small', subtitle));
+  if (usage) node.append(usageView(usage));
   return node;
+}
+
+function usageView(usage) {
+  const details = el('details', null, 'usage');
+  const format = value => value == null ? 'Unknown' : value.toLocaleString();
+  const label = usage.totalTokens == null
+    ? (usage.measurement === 'PARTIAL' ? 'Partial token usage' : 'Token usage unavailable')
+    : format(usage.totalTokens) + (usage.totalTokens === 1 ? ' token' : ' tokens');
+  details.append(el('summary', label));
+  const labels = {
+    QUESTION_EMBEDDING: 'Question embedding',
+    SQL_GENERATION: 'SQL generation',
+    QUERY_EXPLANATION: 'Explanation'
+  };
+  const rows = [];
+  if (usage.embeddingCache !== 'MISS') {
+    const status = usage.embeddingCache === 'HIT' ? 'cached vector' : 'skipped';
+    rows.push(['Question embedding · ' + status, '—', 0, 0, 0]);
+  }
+  let attempt = 0;
+  for (const call of usage.calls) {
+    const counts = call.usage;
+    let stage = labels[call.operation] || call.operation;
+    if (call.operation === 'SQL_GENERATION' && usage.generation.attempts > 1) {
+      stage += ' · attempt ' + (++attempt);
+    }
+    rows.push([stage, call.model, format(counts.inputTokens), format(counts.outputTokens),
+      format(counts.totalTokens)]);
+  }
+  if (!usage.generation.attempts) rows.push(['SQL generation · skipped', '—', 0, 0, 0]);
+  rows.push(['Total', '', format(usage.totalInputTokens), format(usage.totalOutputTokens), format(usage.totalTokens)]);
+  details.append(dataTable({columns: ['Operation', 'Model', 'Input', 'Output', 'Total'], rows}));
+  if (usage.totalTokens == null) {
+    details.append(el('p', 'The provider did not report all counts. The total is unknown.', 'hint'));
+  }
+  return details;
 }
 
 function dataTable(result) {
@@ -261,7 +299,8 @@ function message(turn) {
   const actions = el('div', null, 'actions');
   if (turn.error) {
     const needsDetail = turn.error.code === 'CLARIFICATION_REQUIRED';
-    node.append(heading(needsDetail ? 'One more detail' : 'Couldn’t answer this question'));
+    node.append(heading(needsDetail ? 'One more detail' : 'Couldn’t answer this question',
+      null, turn.error.diagnostics?.tokenUsage));
     node.append(el('p', turn.error.message, 'notice'));
     if (turn.error.queryId) node.append(el('p', 'Query ID: ' + turn.error.queryId, 'hint'));
     const edit = button('Edit question', () => {
@@ -276,7 +315,7 @@ function message(turn) {
       SEMANTIC_CACHE:'Semantic cache', EXACT_CACHE:'Exact cache'};
     const count = r.rowCount + (r.rowCount === 1 ? ' row' : ' rows') + (r.truncated ? ' · Truncated' : '');
     const time = r.latencyMs < 1000 ? r.latencyMs + ' ms' : (r.latencyMs / 1000).toFixed(2) + ' s';
-    node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time));
+    node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time, r.diagnostics?.tokenUsage));
     if (r.explanation) node.append(explanationView(r.explanation));
     node.append(r.rowCount ? dataTable(r) : el('p', 'No matching rows. Try changing the filters.'));
     if (turn.parent?.result?.sql === r.sql && JSON.stringify(turn.parent.result.parameters) === JSON.stringify(r.parameters)) {
