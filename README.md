@@ -192,7 +192,9 @@ For a new protocol, add an adapter in `model` and register it in `ModelConfigura
 
 Open [Query Engine](http://localhost:8080/index.html) with the local Spring Boot profile running. The page uses the existing REST API and requires no frontend build. Select a suggestion to edit it, then press Enter to send. Shift+Enter inserts a line break.
 
-The default demo user starts a Redis session on the first question. After a successful query, the next message refines that query. Close the follow-up label for an independent question, or select **Follow up** on an earlier result. When the model requests clarification, the page combines your answer with the unresolved question and submits it as a new request. Guest mode under **Demo user** skips sessions and follow-ups.
+The default demo user starts a Redis session on the first question. After a successful query, **Follow-up** is selected by default. Choose **New question** to keep the chat visible and ask without including earlier messages in the model's context. Switching modes preserves your draft. Select **Follow up** on any earlier result to refine it.
+
+When the model requests clarification, **Clarify** combines your answer with the unresolved question. You can still choose **New question** to change topics. Guest mode under **Demo user** skips sessions and follow-ups.
 
 **View SQL** shows the query, parameters and query ID. Recent chats and rows are kept in page memory and disappear on reload. The existing PostgreSQL audit records and Redis session retention still apply.
 

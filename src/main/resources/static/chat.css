@@ -37,7 +37,7 @@ kbd {font:12px system-ui; opacity:.75}
 #recent button {padding:9px 12px; width:100%; margin-bottom:2px; font-size:13px}
 #recent svg {width:16px; color:var(--dim)}
 #recent .active {background:var(--hover)}
-#recent span,#context span,#dbname,#username {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#recent span,#context-note,#dbname,#username {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .docs {margin-bottom:13px; color:var(--ink)}
 .docs svg:last-child {color:var(--dim); width:16px}
 #profile {border-top:1px solid var(--line); border-radius:0; padding:18px 9px; font-weight:550; color:var(--ink)}
@@ -98,9 +98,13 @@ footer {font-size:12px; text-align:center; color:var(--quiet); padding:13px 12px
 .started #thread {display:block; flex:1; overflow:auto; margin:0 -32px; padding:16px 32px 20px}
 .started #controls {padding:8px 0 0; margin-bottom:0}
 .started textarea {min-height:28px}
-#context {gap:8px; margin:-6px 0 10px; font-size:13px; color:var(--dim)}
-#context>svg {color:var(--accent)}
-#context button {margin-left:auto; height:26px}
+#context {gap:12px; margin:-6px 0 10px; font-size:13px; color:var(--dim)}
+.question-mode {display:flex; flex:none; gap:2px; padding:3px; background:var(--side); border-radius:11px}
+.question-mode button {padding:6px 10px; gap:5px; font-weight:500}
+.question-mode svg {width:16px; height:16px}
+.question-mode button[aria-pressed=true] {background:var(--bg); color:var(--ink); box-shadow:0 0 0 1px var(--rim),var(--depth)}
+.question-mode button[aria-pressed=true] svg {color:var(--accent)}
+.question-mode:has(:disabled) {opacity:.65}
 .turn {margin-bottom:32px}
 .turn:last-child {margin-bottom:4px}
 .question {margin:0 0 22px auto; width:fit-content; max-width:88%; padding:11px 17px; border-radius:19px 19px 5px 19px; background:var(--side); white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px}
@@ -156,6 +160,8 @@ input[type=checkbox] {accent-color:var(--accent)}
   canvas {margin-bottom:11px}
   h1 {font-size:31px; margin-bottom:25px}
   #composer {padding:14px}
+  #context {flex-direction:column; align-items:stretch; gap:6px; margin-top:0}
+  .question-mode button {flex:1 0 auto; justify-content:center; padding-inline:5px}
   #suggestions {grid-template-columns:1fr; gap:8px; margin-top:16px}
   #suggestions button {display:flex; align-items:center; padding:12px; gap:10px; border-radius:12px}
   #suggestions span {max-width:none; font-size:13px}
