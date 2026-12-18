@@ -13,8 +13,10 @@ final class RawSqlResponseParser {
             throw new SqlCandidateException(Reason.FORMAT);
         String raw = response.strip();
         if (raw.equals("CLARIFICATION_REQUIRED"))
-            throw new ApiException(422, "CLARIFICATION_REQUIRED", "Which records, measure and filters should I use?");
-        if (raw.equals("REJECTED")) throw ApiException.rejected();
+            throw new ApiException(422, "CLARIFICATION_REQUIRED", "MODEL_NEEDS_DETAIL",
+                    "Which records, measure and filters should I use?");
+        if (raw.equals("REJECTED") || raw.startsWith("REJECTED "))
+            throw ModelRejection.rejected(raw.substring("REJECTED".length()).strip());
         if (raw.startsWith("```")) {
             var lines = raw.lines().toList();
             if (lines.size() < 3 || !lines.getFirst().matches("(?i)```(?:sql|postgresql)?")

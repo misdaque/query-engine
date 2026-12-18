@@ -260,7 +260,8 @@ function message(turn) {
   node.append(el('p', turn.text, 'question'));
   const actions = el('div', null, 'actions');
   if (turn.error) {
-    node.append(heading(turn.clarify ? 'One more detail' : 'Couldn’t run this question'));
+    const needsDetail = turn.error.code === 'CLARIFICATION_REQUIRED';
+    node.append(heading(needsDetail ? 'One more detail' : 'Couldn’t answer this question'));
     node.append(el('p', turn.error.message, 'notice'));
     if (turn.error.queryId) node.append(el('p', 'Query ID: ' + turn.error.queryId, 'hint'));
     const edit = button('Edit question', () => {

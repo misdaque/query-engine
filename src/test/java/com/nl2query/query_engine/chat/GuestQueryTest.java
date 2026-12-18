@@ -89,6 +89,8 @@ class GuestQueryTest {
                                 .contentType("application/json")
                                 .content("{\"question\":\"Delete all employees\"}"))
                 .andExpect(status().is(422))
+                .andExpect(jsonPath("$.message").value(
+                        "This looks like a database command. I can only read data. Ask which records match your conditions."))
                 .andExpect(jsonPath("$.queryId").value(id.toString()))
                 .andExpect(jsonPath("$.diagnostics.generationAttempts").value(0))
                 .andExpect(jsonPath("$.diagnostics.failureStage").value("INTENT"));

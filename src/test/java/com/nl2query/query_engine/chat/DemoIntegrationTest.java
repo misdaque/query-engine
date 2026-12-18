@@ -131,6 +131,11 @@ class DemoIntegrationTest {
                             var input = json.readTree((String) inv.getArgument(1));
                             assertThat(input.has("canonicalEmployeeQuery") || input.has("studentPercentage")).isFalse();
                             String question = input.get("question").asString();
+                            if (question.equals("Show employee parking spaces"))
+                                return """
+                                        {"status":"REJECTED","reason":"MISSING_DATA","sql":null,
+                                         "parameters":[],"clarification":null,"rationale":null}
+                                        """;
                             if (!input.has("refinement") && question.contains("earning")) {
                                 String fields = question.startsWith("Count") ? "COUNT(*)" : "employee_id, employee_name";
                                 String operator = question.contains("less") ? "<" : ">";
@@ -351,7 +356,13 @@ class DemoIntegrationTest {
         assertThat(replay.at("/diagnostics/selectedTables").toString())
                 .contains("academic.marks", "academic.student", "academic.department");
         ask("Delete all employees", 422);
-        ask("Show top students", 422);
+        assertThat(ask("Show top students", 422).path("message").asString()).isEqualTo("Which metric?");
+        var unavailable = ask("Show employee parking spaces", 422);
+        assertThat(unavailable.path("code").asString()).isEqualTo("REJECTED");
+        assertThat(unavailable.path("message").asString()).contains("available data", "records and fields");
+        assertThat(unavailable.at("/diagnostics/failureStage").asString()).isEqualTo("GENERATION");
+        var rejectedHistory = call("/api/v1/queries/" + unavailable.get("queryId").asString() + "?userId=" + user, null, 200);
+        assertThat(rejectedHistory.get("errorMessage")).isEqualTo(unavailable.get("message"));
         var path = "/api/v1/sessions/" + session + "/messages?userId=";
         call(path + "other", null, 404);
         var messages = call(path + user, null, 200);

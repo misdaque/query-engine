@@ -12,6 +12,8 @@ import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.security.IntentGuard;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -25,6 +27,7 @@ import java.util.function.Supplier;
  */
 @Service
 public class ChatOrchestrator {
+    private static final Logger log = LoggerFactory.getLogger(ChatOrchestrator.class);
     private static final int MAX_GENERATION_RETRIES = 3;
 
     private final RedisSessionStore sessions;
@@ -98,9 +101,14 @@ public class ChatOrchestrator {
     }
 
     private static final class Trace {
+        final UUID queryId;
         String stage = "SESSION";
         int attempts;
         final List<String> failures = new ArrayList<>();
+
+        Trace(UUID queryId) {
+            this.queryId = queryId;
+        }
 
         QueryDiagnostics snapshot(boolean failed) {
             return new QueryDiagnostics(attempts, failures, failed ? stage : null);
@@ -126,7 +134,7 @@ public class ChatOrchestrator {
         }
         var version = catalog.version();
         UUID id = history.begin(user, session, question, parent, version);
-        var trace = new Trace();
+        var trace = new Trace(id);
         Response response;
         try {
             if (useSession) {
@@ -156,6 +164,9 @@ public class ChatOrchestrator {
             if (failure instanceof SqlCandidateException candidate && trace.attempts == 0)
                 trace.failures.add(candidate.reason.name());
             problem.diagnostics = trace.snapshot(true);
+            // Error messages can include model-generated clarification text.
+            log.warn("Query stopped queryId={} stage={} code={} reason={} attempts={}",
+                    id, trace.stage, problem.code, problem.reasonCode, trace.attempts);
             history.fail(id, problem, elapsed(start));
             if (!useSession) throw problem;
             try {
@@ -268,6 +279,12 @@ public class ChatOrchestrator {
         }
         var query = executed.query();
         var result = executed.result();
+        if (log.isInfoEnabled()) {
+            // Only validated statements reach here. Mask named bindings and literal LIMITs.
+            String sql = query.sql().replaceAll(":[a-zA-Z0-9_]+|\\b[0-9]+\\b", "?").replaceAll("\\s+", " ");
+            log.info("Query executed queryId={} source={} executionMs={} sql={}",
+                    id, source, diagnostics.get("executionMs"), sql);
+        }
         UUID template = hit == null ? null : hit.templateId();
         trace.stage = "AUDIT";
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
@@ -324,6 +341,8 @@ public class ChatOrchestrator {
                 trace.failures.add(failure.reason.name());
                 if (failure.reason == SqlCandidateException.Reason.CALCULATION
                         || attempt > MAX_GENERATION_RETRIES) throw failure;
+                log.warn("Query retry queryId={} stage={} attempt={} reason={}",
+                        trace.queryId, trace.stage, attempt, failure.reasonCode);
                 feedback.add(failure.reason);
                 diagnostics.put("retryReasons", feedback);
             }
