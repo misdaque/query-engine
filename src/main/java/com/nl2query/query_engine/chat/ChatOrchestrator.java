@@ -158,8 +158,7 @@ public class ChatOrchestrator {
             trace.stage = "INTENT";
             guard.check(question);
             trace.stage = "RETRIEVAL";
-            response = run(user, id, parent, version, question, correction, start,
-                    readSemanticCache && settings.semanticCache().enabled(), trace);
+            response = run(user, id, parent, version, question, correction, start, readSemanticCache, trace);
         } catch (RuntimeException failure) {
             ApiException problem =
                     failure instanceof ApiException p ? p : ApiException.unavailable("Query processing");
@@ -231,7 +230,9 @@ public class ChatOrchestrator {
             String question,
             SqlGenerator.Correction correction,
             long start,
-            boolean readCache, Trace trace) {
+            boolean requestedCache, Trace trace) {
+        var config = settings.semanticCache();
+        boolean readCache = requestedCache && config.enabled();
         var diagnostics = new LinkedHashMap<String, Object>();
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
@@ -239,7 +240,7 @@ public class ChatOrchestrator {
         SqlTemplateCache.Search search;
         if (readCache && parent == null) {
             search = timed(diagnostics, "semanticSearchMs",
-                    () -> cache.search(user, question, access));
+                    () -> cache.search(question, access));
         } else {
             diagnostics.put("semanticSearchMs", 0L);
             search = SqlTemplateCache.Search.disabled();
@@ -258,7 +259,7 @@ public class ChatOrchestrator {
                     .map(c -> Map.of("templateId", c.templateId(), "similarity", c.similarity())).toList());
             // A conflicting or invalid exact approval must still force fresh generation.
             if (readCache && parent == null && "MISS".equals(search.outcome())) {
-                search = timed(diagnostics, "semanticSearchMs", () -> cache.searchSimilar(user, question, context));
+                search = timed(diagnostics, "semanticSearchMs", () -> cache.searchSimilar(question, context));
             }
         } else {
             context = null;
@@ -271,12 +272,13 @@ public class ChatOrchestrator {
         String source;
         Executed executed;
         if (hit != null) {
-            source = search.similarity() == null ? "EXACT_CACHE" : "SEMANTIC_CACHE";
+            source = "EXACT_MATCH".equals(search.outcome()) ? "EXACT_CACHE" : "SEMANTIC_CACHE";
             var selected = hit.tables();
             diagnostics.put("selectedTables", selected);
             diagnostics.put("generationAttempts", 0);
             diagnostics.put("exampleCount", 0);
-            if (!cache.active(hit, version)) throw stale();
+            boolean active = cache.active(hit, version);
+            if (!active) throw stale();
             executed = execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";

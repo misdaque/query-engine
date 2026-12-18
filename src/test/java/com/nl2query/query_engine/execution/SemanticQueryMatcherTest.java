@@ -62,6 +62,23 @@ class SemanticQueryMatcherTest {
     }
 
     @Test
+    void replacesMultipleTypedLiteralsOnlyWhenTheirPositionsAreUnambiguous() {
+        var regional = new Access(access.version(), Map.of("hr.employee",
+                Map.of("salary", "numeric", "city", "varchar", "id", "int4")), List.of(), Map.of());
+        var saved = validator.validate(new ParameterizedQuery(
+                "SELECT id FROM hr.employee WHERE city = :city AND salary > :salary",
+                Map.of("city", "Pune", "salary", 100), Map.of("city", "VARCHAR", "salary", "NUMERIC")), regional);
+        String original = "List staff in 'Pune' earning over 100";
+        var changed = SemanticQueryMatcher.rebind(original, "List staff in 'New Delhi' earning over 200", saved)
+                .orElseThrow();
+        assertThat(changed.values()).containsExactlyInAnyOrderEntriesOf(Map.of("city", "New Delhi",
+                "salary", new BigDecimal("200")));
+        assertThat(SemanticQueryMatcher.rebind(original, "List staff in 'New Delhi' earning under 200", saved)).isEmpty();
+        assertThat(SemanticQueryMatcher.rebind(original + " in group 100",
+                "List staff in 'Pune' earning over 200 in group 100", saved)).isEmpty();
+    }
+
+    @Test
     void rejectsInvalidCacheSettings() {
         assertThatIllegalArgumentException().isThrownBy(() -> new Semantic(true, true, 0, 0.9, 0.8));
         assertThatIllegalArgumentException().isThrownBy(() -> new Semantic(true, true, 3, 0.7, 0.8));

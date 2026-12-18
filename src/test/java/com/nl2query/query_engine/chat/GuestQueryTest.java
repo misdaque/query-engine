@@ -67,7 +67,7 @@ class GuestQueryTest {
                 .thenReturn(id);
         var query = new ParameterizedQuery("SELECT COUNT(*) FROM hr.employee123", Map.of(), Map.of());
         var hit = new SqlTemplateCache.Hit(UUID.randomUUID(), query, Set.of("hr.employee123"));
-        when(cache.search(eq("guest"), eq("Count employees"), any()))
+        when(cache.search(eq("Count employees"), any()))
                 .thenReturn(new SqlTemplateCache.Search(hit, "EXACT_MATCH"));
         when(cache.active(hit, version)).thenReturn(true);
         when(executor.execute(any()))

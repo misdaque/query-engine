@@ -56,11 +56,11 @@ class SqlGenerationRetryTest {
         when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var embeddings = mock(EmbeddingService.class);
         when(embeddings.lookup(eq(QUESTION), any())).thenReturn(new EmbeddingService.QuestionEmbedding("vector", false));
-        when(cache.search("guest", QUESTION, access))
+        when(cache.search(QUESTION, access))
                 .thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         when(retrieval.retrieve(QUESTION, "vector", access, true))
                 .thenReturn(new QueryContextRetriever.Context(access, List.of(), List.of()));
-        when(cache.searchSimilar(eq("guest"), eq(QUESTION), any()))
+        when(cache.searchSimilar(eq(QUESTION), any()))
                 .thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         var prompts = mock(SqlPromptBuilder.class);
         when(prompts.instructions()).thenReturn("rules");

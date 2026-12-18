@@ -94,7 +94,8 @@ public class FeedbackService {
             throw new ApiException(409, "STALE", "Execution belongs to a previous version.");
         var state = tx.execute(status -> register(record, user, rating, comment));
         if (rating == 5 && !state.status().equals("INDEXED")) index(record, state.feedbackId());
-        return get(queryId, user);
+        var result = get(queryId, user);
+        return result;
     }
 
     private State register(Execution record, String user, int rating, String comment) {

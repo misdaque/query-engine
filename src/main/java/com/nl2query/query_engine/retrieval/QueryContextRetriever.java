@@ -135,13 +135,14 @@ public class QueryContextRetriever {
                 var source =
                         history.get((UUID) row.get("source_query_id"), (String) row.get("user_id"));
                 if (source.executed() == null
-                        || !source.executed().sql().equals(row.get("sql_template"))) continue;
+                        || !source.executed().sql().equals(row.get("sql_template"))) {
+                    continue;
+                }
                 validator.validate(source.executed(), scoped);
                 validatedCandidates.add(new Candidate((UUID) row.get("template_id"),
                         (String) row.get("original_question"), source.executed().sql(),
                         ((Number) row.get("similarity")).doubleValue()));
-            } catch (ApiException ignored) {
-                // A revoked column or an unrelated example cannot enter this prompt.
+            } catch (ApiException rejected) {
             }
         }
         return new Context(scoped, ids, List.copyOf(validatedCandidates));

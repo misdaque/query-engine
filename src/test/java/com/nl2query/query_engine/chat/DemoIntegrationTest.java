@@ -280,8 +280,8 @@ class DemoIntegrationTest {
         assertThat(guest.get("source").asString()).isEqualTo("LLM_GENERATED");
         var enabled = call("/api/v1/chat/query/guest",
                 Map.of("question", original, "readSemanticCache", true), 200);
-        // The anonymous guest cannot replay another user's approved bindings.
-        assertThat(enabled.get("source").asString()).isEqualTo("LLM_GENERATED");
+        // An indexed five-star approval is shared across session and guest users.
+        assertThat(enabled.get("source").asString()).isEqualTo("EXACT_CACHE");
         var exactReplay = ask(original, 200);
         assertThat(exactReplay.get("source").asString()).isEqualTo("EXACT_CACHE");
         assertThat(exactReplay.at("/diagnostics/tokenUsage/embeddingCache").asString()).isEqualTo("SKIPPED");
@@ -304,7 +304,7 @@ class DemoIntegrationTest {
         assertThat(repeat.get("rowCount").asInt()).isEqualTo(1);
         assertThat(repeat.get("explanation").toString()).contains("200,000")
                 .doesNotContain("100,000");
-        verify(provider, times(4)).generate(anyString(), anyString(), any());
+        verify(provider, times(3)).generate(anyString(), anyString(), any());
         var example = ask("Show employees earning above 100000", 200);
         assertThat(example.get("source").asString()).isEqualTo("LLM_GENERATED");
         assertThat(example.at("/diagnostics/exampleCount").asInt()).isOne();
@@ -313,22 +313,23 @@ class DemoIntegrationTest {
         assertThat(below.at("/diagnostics/exampleCount").asInt()).isZero();
         var other = call("/api/v1/chat/query/guest",
                 Map.of("question", "List employees earning above 2 lakh"), 200);
-        assertThat(other.get("source").asString()).isEqualTo("LLM_GENERATED");
+        assertThat(other.get("source").asString()).isEqualTo("SEMANTIC_CACHE");
+        assertThat(other.at("/parameters/salary").asInt()).isEqualTo(200000);
         assertThat(rate(repeat, 5).get("templateId")).isEqualTo(feedback.get("templateId"));
         assertThat(db.queryForObject("select acceptance_count from sql_templates", Integer.class))
                 .isEqualTo(2);
-        var exact = semantic.search(user, original, policy);
+        var exact = semantic.search(original, policy);
         assertThat(exact.outcome()).isEqualTo("EXACT_MATCH");
         assertThat(exact.hit().query().values().get("salary").toString()).isEqualTo("100000");
-        assertThat(semantic.search(user, "List staff earning above 2 lakh", policy).hit()
+        assertThat(semantic.search("List staff earning above 2 lakh", policy).hit()
                 .query().values().get("salary").toString()).isEqualTo("200000");
-        assertThat(semantic.search(user, original, policy.restrict(Set.of("academic.student"))).hit()).isNull();
+        assertThat(semantic.search(original, policy.restrict(Set.of("academic.student"))).hit()).isNull();
         var stale = new SchemaCatalogRepository.Version(current.schema(), current.policy() + 1, current.model());
-        assertThat(semantic.search(user, original, catalog.access(stale)).hit()).isNull();
+        assertThat(semantic.search(original, catalog.access(stale)).hit()).isNull();
         var changedModel = new SchemaCatalogRepository.Version(current.schema(), current.policy(), "another-model");
-        assertThat(semantic.search(user, original, catalog.access(changedModel)).hit()).isNull();
+        assertThat(semantic.search(original, catalog.access(changedModel)).hit()).isNull();
         db.update("update sql_templates set sql_template=replace(sql_template,'>','<')");
-        assertThat(semantic.search(user, original, policy).hit()).isNull();
+        assertThat(semantic.search(original, policy).hit()).isNull();
         db.update("update sql_templates set sql_template=replace(sql_template,'<','>')");
         var less = ask("Show employees earning less than 1 lakh", 200);
         assertThat(less.get("source").asString()).isEqualTo("LLM_GENERATED");
@@ -346,12 +347,12 @@ class DemoIntegrationTest {
         var atThreshold = new Candidate(lowerId, "Show employees earning less than 1 lakh",
                 less.get("sql").asString(), 0.90);
         var ranked = new Context(policy, List.of(), List.of(wrongOperator, atThreshold));
-        var lower = semantic.searchSimilar(user, "List employees earning below 200000", ranked);
+        var lower = semantic.searchSimilar("List employees earning below 200000", ranked);
         assertThat(lower.similarity()).isEqualTo(0.90);
         assertThat(lower.hit().templateId()).isEqualTo(lowerId);
         assertThat(lower.hit().query().values().get("salary").toString()).isEqualTo("200000");
         var justBelow = new Candidate(lowerId, atThreshold.question(), atThreshold.sql(), 0.89999);
-        assertThat(semantic.searchSimilar(user, "List employees earning below 200000",
+        assertThat(semantic.searchSimilar("List employees earning below 200000",
                 new Context(policy, List.of(), List.of(justBelow))).hit()).isNull();
         var academic = ask("Average marks of students in the Computer Science department", 200);
         assertThat(academic.get("rows").get(0).get(0).asDouble()).isEqualTo(85);
@@ -401,8 +402,9 @@ class DemoIntegrationTest {
         assertThat(refined.get("source").asString()).isEqualTo("FEEDBACK_CORRECTED");
         assertThat(refined.get("rowCount").asInt()).isOne();
         assertThat(refined.at("/explanation/steps").toString()).contains("ACTIVE", "100,000");
-        assertThat(semantic.search(user, original, policy).hit()).isNull();
+        assertThat(semantic.search(original, policy).hit()).isNull();
         assertThat(redis.getExpire("session:{" + user + ":" + session + "}")).isBetween(1L, 1800L);
+        checkSharedMarksThreshold();
         checkConflictingApprovals();
         conversations.activity(user, UUID.fromString(session), "delete", null);
         call(path + user, null, 404);
@@ -468,6 +470,24 @@ class DemoIntegrationTest {
                 Map.of("dept", 2), Map.of("dept", "INTEGER"));
         var result = executor.execute(validator.validate(counts, policy));
         assertThat(result.rows()).containsExactlyInAnyOrder(List.of(3, 3L), List.of(4, 0L));
+    }
+
+    private void checkSharedMarksThreshold() throws Exception {
+        String original = "List all the students who got more than 70 marks in all the subjects";
+        String sql = "SELECT student_id FROM academic.marks GROUP BY student_id HAVING MIN(marks_obtained) > :threshold";
+        var parameter = Map.of("name", "threshold", "type", "NUMERIC", "value", 70);
+        doReturn(success(sql, List.of(parameter))).when(provider).generate(anyString(), anyString(), any());
+        var approved = ask(original, 200);
+        assertThat(rate(approved, 5).get("status").asString()).isEqualTo("INDEXED");
+        clearInvocations(provider);
+        var changed = call("/api/v1/chat/query/guest", Map.of("question", original.replace("70", "80")), 200);
+        assertThat(approved.get("rowCount").asInt()).isEqualTo(2);
+        assertThat(changed.get("rows").toString()).isEqualTo("[[1]]");
+        assertThat(changed.get("sql")).isEqualTo(approved.get("sql"));
+        assertThat(changed.at("/parameters/threshold").asInt()).isEqualTo(80);
+        assertThat(changed.at("/diagnostics/cacheOutcome").asString()).isEqualTo("PARAMETER_MATCH");
+        assertThat(changed.at("/diagnostics/tokenUsage/totalTokens").asInt()).isZero();
+        verifyNoInteractions(provider);
     }
 
     private void checkConflictingApprovals() throws Exception {

@@ -44,23 +44,25 @@ public class SqlTemplateCache {
         }
     }
 
-    private record Match(UUID template, UUID execution) {}
+    private record Match(UUID template, UUID execution, String owner, String question) {}
 
-    public Search search(String user, String question, Access access) {
+    public Search search(String question, Access access) {
         if (!config.enabled()) return Search.disabled();
         if (!config.exactEnabled()) return new Search(null, "MISS");
-        return approved(user, question, access, null);
+        var exact = approved(question, access, null);
+        if (!"MISS".equals(exact.outcome()) || !SemanticQueryMatcher.hasLiteral(question)) return exact;
+        // Same wording with different literals should work even if vector ranking omits the template.
+        return lookup(question, access, null, true);
     }
 
-    public Search searchSimilar(String user, String question, Context context) {
+    public Search searchSimilar(String question, Context context) {
         if (!config.enabled()) return Search.disabled();
         Search best = new Search(null, "MISS");
         for (var candidate : context.candidates()) {
             if (!(candidate.similarity() >= config.minSimilarity()) || question.equals(candidate.question()))
                 continue;
-            // Embeddings are shared across users. Check this user's own approvals, including
-            // conflicting executions that may not appear in the top-k vector results.
-            var match = approved(user, candidate.question(), context.access(), question);
+            // Revalidate the globally approved execution against the current schema access.
+            var match = approved(candidate.question(), context.access(), question);
             if (match.hit() == null || !candidate.templateId().equals(match.hit().templateId())
                     || !candidate.sql().equals(match.hit().query().sql())) continue;
             if (best.hit() != null && !best.hit().equals(match.hit())) return new Search(null, "AMBIGUOUS");
@@ -69,12 +71,26 @@ public class SqlTemplateCache {
         return best;
     }
 
-    private Search approved(String user, String question, Access access, String rebindFor) {
+    private Search approved(String question, Access access, String rebindFor) {
+        return lookup(question, access, rebindFor, false);
+    }
+
+    private Search lookup(String question, Access access, String rebindFor, boolean matchLiterals) {
         var v = access.version();
-        // The same template can serve many questions, users and values. Restore the user's
-        // own approved execution. A second distinct SQL/binding pair makes reuse ambiguous.
-        var matches = db.query("""
-                select distinct on (t.template_id,h.executed_parameters) t.template_id,h.query_id
+        // Identical approvals across users collapse. Distinct SQL or bindings make reuse ambiguous.
+        var args = new ArrayList<Object>();
+        String predicate;
+        if (matchLiterals) {
+            predicate = "regexp_replace(h.original_question, ?, '#', 'g') = regexp_replace(cast(? as text), ?, '#', 'g')";
+            Collections.addAll(args, SemanticQueryMatcher.LITERAL_PATTERN, question, SemanticQueryMatcher.LITERAL_PATTERN);
+        } else {
+            predicate = "h.original_question=?";
+            args.add(question);
+        }
+        Collections.addAll(args, v.schema(), v.policy(), v.model(), QueryAuditService.EXACT_REUSE_VERSION);
+        var sql = """
+                select distinct on (h.original_question,t.template_id,h.executed_parameters)
+                       t.template_id,h.query_id,h.user_id,h.original_question
                 from query_history h
                 join query_feedback f on f.query_id=h.query_id and f.user_id=h.user_id
                 join sql_templates t on t.schema_version=h.schema_version and t.policy_version=h.policy_version
@@ -83,24 +99,44 @@ public class SqlTemplateCache {
                     and e.embedding_model_version=h.embedding_model_version and e.original_question=h.original_question
                 where t.status='ACTIVE' and h.execution_status='SUCCESS' and h.parent_query_id is null
                     and f.rating=5 and f.processing_status='INDEXED'
-                    and h.user_id=? and h.original_question=? and h.schema_version=? and h.policy_version=?
+                    and %s and h.schema_version=? and h.policy_version=?
                     and h.embedding_model_version=? and h.query_signature->'signature'=t.query_signature
                     and t.query_signature->>'reuse'=?
-                order by t.template_id,h.executed_parameters,h.completed_at desc limit 2
-                """, (rs, i) -> new Match(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)),
-                user, question, v.schema(), v.policy(), v.model(), QueryAuditService.EXACT_REUSE_VERSION);
+                order by h.original_question,t.template_id,h.executed_parameters,h.completed_at desc
+                """.formatted(predicate);
+        var matches = db.query(matchLiterals ? sql : sql + " limit 2",
+                (rs, i) -> new Match(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                        rs.getString(3), rs.getString(4)), args.toArray());
         if (matches.isEmpty()) return new Search(null, "MISS");
-        if (matches.size() != 1) return new Search(null, "AMBIGUOUS");
-        var match = matches.getFirst();
+        if (!matchLiterals && matches.size() > 1) return new Search(null, "AMBIGUOUS");
+        Hit best = null;
+        String previousQuestion = null;
+        for (var match : matches) {
+            // The rows are ordered by question. Multiple distinct approvals for one wording conflict.
+            if (match.question().equals(previousQuestion)) return new Search(null, "AMBIGUOUS");
+            previousQuestion = match.question();
+            var result = restore(match, access, matchLiterals ? question : rebindFor);
+            if (!matchLiterals) return result;
+            if (result.hit() == null) continue;
+            if (best != null && !best.equals(result.hit())) return new Search(null, "AMBIGUOUS");
+            best = result.hit();
+        }
+        return best == null ? new Search(null, "MISS") : new Search(best, "PARAMETER_MATCH");
+    }
+
+    private Search restore(Match match, Access access, String rebindFor) {
         try {
-            var source = history.get(match.execution(), user);
+            var source = history.get(match.execution(), match.owner());
             var query = source.executed();
-            if (query == null || !v.equals(source.version()) || !question.equals(source.originalQuestion()))
+            if (query == null || !access.version().equals(source.version()) || !match.question().equals(source.originalQuestion())) {
                 return new Search(null, "INCOMPATIBLE");
+            }
             var validated = validator.validate(query, access);
             if (rebindFor != null) {
-                var rebound = SemanticQueryMatcher.rebind(question, rebindFor, validated);
-                if (rebound.isEmpty()) return new Search(null, "INCOMPATIBLE");
+                var rebound = SemanticQueryMatcher.rebind(match.question(), rebindFor, validated);
+                if (rebound.isEmpty()) {
+                    return new Search(null, "INCOMPATIBLE");
+                }
                 return new Search(new Hit(match.template(), rebound.get(), validated.tables()), "SEMANTIC_MATCH");
             }
             return new Search(new Hit(match.template(), query, validated.tables()), "EXACT_MATCH");

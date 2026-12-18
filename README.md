@@ -226,8 +226,9 @@ In `INLINE` mode, cache hits, raw SQL responses and missing or unsupported ratio
 
 The **Reuse saved queries** switch starts on and remembers your choice in this browser.
 
-- **On** allows direct reuse of a five-star standalone query approved by the same user ID. The engine checks the schema, policy, embedding version and active template, then validates the SQL and typed bindings again. The shared `guest` ID represents all anonymous requests.
+- **On** allows direct reuse of a five-star standalone query approved by any user. The engine checks the schema, policy, embedding version and active template, then validates the SQL and typed bindings again. The shared `guest` ID represents all anonymous requests.
 - **Exact matches** use the approved SQL and bindings without an embedding call. Setting `--nl2sql.semantic-cache.exact-enabled=false` skips this shortcut. Similar questions can still qualify for semantic reuse.
+- **Parameter changes** with otherwise identical wording can reuse approved SQL directly. Explicit numbers, ISO dates and quoted text must map unambiguously to the saved typed bindings. The engine binds the incoming values and executes the SQL again. This covers aggregate thresholds such as `HAVING MIN(marks_obtained) > :threshold`. Direct parameter hits report `PARAMETER_MATCH` without a vector similarity score.
 - **Similar questions** use one ranked lookup. The defaults below retrieve up to three candidates at cosine similarity 0.80 or higher. Ties use the embedding ID. If generation is needed, the model receives distinct, validated SQL examples without saved values or questions.
 - **Semantic reuse** requires at least 0.90 similarity and a supported wording match. The engine checks parameter-free paraphrases such as “Count employees” and “How many employees?” It also handles a single numeric WHERE comparison when the wording, operator and original binding agree. It binds the new amount from the incoming question. The engine skips candidates with a different comparison. If no candidate qualifies or eligible templates disagree, it generates fresh SQL.
 - **Off** skips both direct reuse and saved examples. Schema retrieval and SQL generation still run. Follow-ups keep their selected parent query.
@@ -243,7 +244,7 @@ nl2sql:
     example-retrieval-threshold: 0.80
 ```
 
-Both thresholds are inclusive. Set a positive `top-k` and keep `0 <= example-retrieval-threshold <= min-similarity <= 1`. The separate `nl2sql.retrieval.top-k` limits schema chunks. Semantic hits report `source=SEMANTIC_CACHE`, the selected `templateId` and `similarityScore`. The engine runs the SQL against current data.
+Both thresholds are inclusive. Set a positive `top-k` and keep `0 <= example-retrieval-threshold <= min-similarity <= 1`. The separate `nl2sql.retrieval.top-k` limits schema chunks. Vector-based semantic hits report `source=SEMANTIC_CACHE`, the selected `templateId` and `similarityScore`. The engine runs the SQL against current data.
 
 In Swagger, add `"readSemanticCache": false` to the JSON body of a guest question, session question or refinement. For example, send this to `POST /api/v1/chat/query/guest`.
 
@@ -255,6 +256,14 @@ In Swagger, add `"readSemanticCache": false` to the JSON body of a guest questio
 ```
 
 Omitting the field allows reads by default. The server setting `--nl2sql.semantic-cache.enabled=false` overrides all clients and disables the switch. Feedback indexing stays available.
+
+To diagnose a miss, filter the application log for `Cache step` and the answer's query ID. The numbered INFO
+entries cover read eligibility, exact lookup, question embedding reuse, candidate retrieval, semantic
+eligibility and the final decision. `sharedEligibleApprovals=0` means no approval matched all lookup
+conditions across users. A candidate can still be retrieved as an example. To diagnose indexing,
+look for `Cache write step` under the ID of the rated execution and check for `INDEXED` and `ACTIVE`.
+To test an identical replay, rate a successful standalone query five stars and submit it under any
+user ID with **New question** selected. With exact lookup enabled, the expected source is `EXACT_CACHE`.
 
 ## Token usage per question
 
@@ -312,7 +321,7 @@ for query history or feedback with the returned query ID.
 1. GET `/diagnostics`. Check the databases, Redis and provider configuration. The key indicator checks configuration only. POST `/admin/schema/sync` without a body. Check the expected counts for your installation in the dynamic catalog section. GET `/admin/schema/status` shows counts. An unchanged repeat is a no-op.
 2. POST `/sessions` with `{"userId":"demo-user"}`. Paste the returned UUID into POST `/chat/query` with `{"userId":"demo-user","sessionId":"<UUID>","question":"Show employees earning more than 1 lakh"}`. Check SQL, 100000 salary, rows, source, retrieval diagnostics and timings.
 3. POST `/queries/{queryId}/feedback` with `{"userId":"demo-user","rating":5}`. GET the same path with `?userId=demo-user` to check INDEXED and ACTIVE. Ratings are immutable per execution. Repeating an identical rating retries a failed task up to its attempt limit.
-4. Repeat the identical question with the same user ID. Look for `EXACT_CACHE` and `llmInvoked=false`. Try **List employees earning above 2 lakh**. For an eligible match at or above the reuse threshold, look for `SEMANTIC_CACHE`, `llmInvoked=false` and a salary binding of 200000.
+4. Repeat the identical question with any user ID. Look for `EXACT_CACHE` and `llmInvoked=false`. Try **List employees earning above 2 lakh**. For an eligible match at or above the reuse threshold, look for `SEMANTIC_CACHE`, `llmInvoked=false` and a salary binding of 200000.
 5. Try **Show employees earning less than 1 lakh** and **Count employees earning more than 1 lakh**. Check the comparison and aggregate in each result. Try **Give me the average marks of students in the Computer Science department** for the academic joins. **Delete all employees** returns 422.
 6. For a new execution, rate 1–4 and POST `/queries/{queryId}/refine` with `{"userId":"demo-user","sessionId":"<UUID>","correction":"Exclude inactive employees"}`. Inspect the new execution with GET `/queries/{queryId}?userId=demo-user`. Negative feedback on a reused template suspends it.
 7. GET `/sessions/{sessionId}/messages?userId=demo-user` shows the latest 100 messages. TTL is 30 minutes idle. DELETE `/sessions/{sessionId}?userId=demo-user` closes the session. Each ordinary question is independent.

@@ -70,8 +70,8 @@ class QueryTokenUsageTest {
         when(catalog.version()).thenReturn(version);
         when(catalog.access(version)).thenReturn(access);
         when(cache.active(hit, version)).thenReturn(true);
-        when(cache.search(any(), any(), any())).thenReturn(new SqlTemplateCache.Search(null, "MISS"));
-        when(cache.searchSimilar(any(), any(), any())).thenReturn(new SqlTemplateCache.Search(null, "MISS"));
+        when(cache.search(any(), any())).thenReturn(new SqlTemplateCache.Search(null, "MISS"));
+        when(cache.searchSimilar(any(), any())).thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         var retrieval = mock(QueryContextRetriever.class);
         when(retrieval.retrieve(eq(QUESTION), anyString(), eq(access), anyBoolean()))
                 .thenReturn(new QueryContextRetriever.Context(access, List.of(), List.of()));
@@ -111,7 +111,7 @@ class QueryTokenUsageTest {
 
     @Test
     void semanticHitChargesOnlyTheLoaderAndRepeatsAreFree() {
-        when(cache.searchSimilar(any(), any(), any())).thenReturn(new SqlTemplateCache.Search(hit, "SEMANTIC_MATCH", 0.97));
+        when(cache.searchSimilar(any(), any())).thenReturn(new SqlTemplateCache.Search(hit, "SEMANTIC_MATCH", 0.97));
         var cold = ask();
         assertThat(cold.embeddingCache()).isEqualTo(EmbeddingCache.MISS);
         assertThat(cold.totalTokens()).isEqualTo(7);
@@ -126,7 +126,7 @@ class QueryTokenUsageTest {
 
     @Test
     void exactHitCanStillInvokeAnExplanationModel() {
-        when(cache.search(any(), any(), any())).thenReturn(new SqlTemplateCache.Search(hit, "EXACT_MATCH"));
+        when(cache.search(any(), any())).thenReturn(new SqlTemplateCache.Search(hit, "EXACT_MATCH"));
         when(explanation.rationale(any(), any(), any(), any())).thenAnswer(inv -> {
             TokenUsageRecorder recorder = inv.getArgument(3);
             recorder.record("WHY", "model", TokenUsage.reported(20L, 3L, null));
