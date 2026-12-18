@@ -3,11 +3,13 @@ package com.nl2query.query_engine.model;
 import com.github.benmanes.caffeine.cache.*;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
+import com.nl2query.query_engine.usage.TokenUsageRecorder;
 
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Requests embeddings for schema chunks and questions, checks vector dimensions and numeric
@@ -27,16 +29,27 @@ public class EmbeddingService {
     }
 
     public String question(String question) {
-        return questions.get(
-                config.identity() + "\n" + question, key -> vectors(List.of(config.questionPrefix() + question)).getFirst());
+        return lookup(question, TokenUsageRecorder.NONE).vector();
+    }
+
+    public record QuestionEmbedding(String vector, boolean cacheHit) {}
+
+    public QuestionEmbedding lookup(String question, TokenUsageRecorder usage) {
+        // Only the caller that runs Caffeine's atomic loader pays for the embedding.
+        var loaded = new AtomicBoolean();
+        String vector = questions.get(config.identity() + "\n" + question, key -> {
+            loaded.set(true);
+            return vectors(List.of(config.questionPrefix() + question), usage).getFirst();
+        });
+        return new QuestionEmbedding(vector, !loaded.get());
     }
 
     public List<String> batch(List<String> input) {
-        return vectors(input.stream().map(text -> config.documentPrefix() + text).toList());
+        return vectors(input.stream().map(text -> config.documentPrefix() + text).toList(), TokenUsageRecorder.NONE);
     }
 
-    private List<String> vectors(List<String> input) {
-        var vectors = provider.embed(input);
+    private List<String> vectors(List<String> input, TokenUsageRecorder usage) {
+        var vectors = provider.embed(input, usage);
         if (vectors == null || vectors.size() != input.size())
             throw ApiException.unavailable("Embedding count");
         return vectors.stream().map(this::literal).toList();

@@ -117,6 +117,13 @@ footer {font-size:12px; text-align:center; color:var(--quiet); padding:13px 12px
 .explanation ul {padding-left:20px; margin:6px 0 0}
 .explanation li+li {margin-top:4px}
 .answer small,.hint {color:var(--dim); font-weight:400; font-size:12px}
+.answer .usage {margin:0; min-width:0; font-size:12px; font-weight:400}
+.usage[open] {flex-basis:100%}
+.usage summary:hover,.usage[open] summary {color:var(--ink)}
+.usage .scroll {margin-top:8px}
+.usage table {font-size:13px; color:var(--ink)}
+.usage :is(td,th):nth-child(n+3) {text-align:right}
+.usage tbody tr:last-child {font-weight:600}
 .waiting img {animation:pulse 1s infinite alternate}
 @keyframes pulse {to {opacity:.3}}
 @media(prefers-reduced-motion:reduce){.waiting img {animation:none}}
@@ -169,4 +176,7 @@ input[type=checkbox] {accent-color:var(--accent)}
   #controls {padding-bottom:22px}
   footer {font-size:11px; padding-bottom:14px}
   .answer small {font-size:11px}
+  .usage table {font-size:12px; white-space:normal}
+  .usage :is(th,td) {padding:8px 5px}
+  .usage td:nth-child(-n+2) {overflow-wrap:anywhere}
 }

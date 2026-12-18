@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.*;
 
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
+import com.nl2query.query_engine.usage.TokenUsageCollector;
+import com.nl2query.query_engine.usage.TokenUsageSummary.*;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
@@ -31,7 +33,7 @@ class OpenAiCompatibleClientTest {
             var config = new QueryEngineProperties.Generation(QueryEngineProperties.Protocol.OPENAI_COMPATIBLE,
                     "http://127.0.0.1:" + server.getAddress().getPort(), "test-only", "mock-chat",
                     Duration.ofMillis(200), QueryEngineProperties.Profile.STRUCTURED_JSON, 0.0, 1500);
-            var provider = new ModelConfiguration(new JsonMapper()).textProvider(config);
+            var provider = TestProviders.clients(new JsonMapper()).textProvider(config);
             assertThatThrownBy(() -> provider.generate("rules", "private question"))
                     .isInstanceOfSatisfying(ApiException.class, e -> {
                         assertThat(e.reasonCode).isEqualTo("PROVIDER_TIMEOUT");
@@ -63,6 +65,7 @@ class OpenAiCompatibleClientTest {
                                         Map.of("error", Map.of("code", "project_spend_limit_exceeded"));
                                 case "/embeddings" ->
                                         Map.of(
+                                                "usage", Map.of("prompt_tokens", 9, "total_tokens", 9),
                                                 "data",
                                                 List.of(
                                                         Map.of(
@@ -75,7 +78,8 @@ class OpenAiCompatibleClientTest {
                                                                 0,
                                                                 "embedding",
                                                                 List.of(0, 1))));
-                                case "/refused/chat/completions" -> Map.of("choices", List.of(Map.of(
+                                case "/refused/chat/completions" -> Map.of(
+                                        "usage", Map.of("prompt_tokens", 22, "completion_tokens", 2), "choices", List.of(Map.of(
                                         "finish_reason", "stop", "message", Map.of("refusal", "private text"))));
                                 case "/filtered/chat/completions" -> Map.of("choices", List.of(Map.of(
                                         "finish_reason", "content_filter")));
@@ -100,8 +104,11 @@ class OpenAiCompatibleClientTest {
         server.start();
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort();
-            var client = new ModelConfiguration(json);
-            var batch = client.embeddingProvider(settings(url)).embed(List.of("first", "second"));
+            var client = TestProviders.clients(json);
+            var usage = new TokenUsageCollector();
+            var batch = client.embeddingProvider(settings(url)).embed(List.of("first", "second"),
+                    usage.recorder(Operation.QUESTION_EMBEDDING));
+            assertThat(usage.snapshot().embedding()).isEqualTo(new Stage(1, 9L, 0L, 9L));
             assertThat(batch.getFirst()).containsExactly(0f, 1f);
             assertThat(client.sqlGenerationProvider(settings(url)).generate("rules", "question")).isEqualTo("{}");
             var embedding = json.readTree(requests.remove());
@@ -118,12 +125,15 @@ class OpenAiCompatibleClientTest {
             client.sqlGenerationProvider(settings(url, null)).generate("rules", "question");
             assertThat(json.readTree(requests.remove()).has("temperature")).isFalse();
             for (String path : List.of("/refused", "/filtered")) {
-                assertThatThrownBy(() -> client.sqlGenerationProvider(settings(url + path)).generate("rules", "question"))
+                assertThatThrownBy(() -> client.sqlGenerationProvider(settings(url + path)).generate("rules", "question",
+                        usage.recorder(Operation.SQL_GENERATION)))
                         .isInstanceOfSatisfying(ApiException.class, e -> {
                             assertThat(e.code).isEqualTo("REJECTED");
                             assertThat(e.getMessage()).contains("provider").doesNotContain("private");
                         });
             }
+            assertThat(usage.snapshot().calls()).extracting(c -> c.usage().totalTokens())
+                    .containsExactly(9L, 24L, null);
             assertThatThrownBy(
                             () ->
                                     client.sqlGenerationProvider(settings(url + "/error"))

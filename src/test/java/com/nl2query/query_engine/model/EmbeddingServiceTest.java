@@ -38,7 +38,7 @@ class EmbeddingServiceTest {
                         new float[] {0, 0},
                         new float[] {Float.NaN, 1},
                         new float[] {1, Float.POSITIVE_INFINITY})) {
-            var service = new EmbeddingService(settings, inputs -> List.of(bad));
+            var service = new EmbeddingService(settings, (inputs, usage) -> List.of(bad));
             assertThatThrownBy(() -> service.question("hello")).isInstanceOf(ApiException.class);
         }
     }
@@ -46,18 +46,30 @@ class EmbeddingServiceTest {
     @Test
     void cachesSuccessOnly() {
         var provider = mock(EmbeddingProvider.class);
-        when(provider.embed(anyList()))
+        when(provider.embed(anyList(), any()))
                 .thenThrow(ApiException.unavailable("test"))
                 .thenReturn(List.of(new float[] {0, 1}));
         var service = new EmbeddingService(settings, provider);
         assertThatThrownBy(() -> service.question("hello")).isInstanceOf(ApiException.class);
         assertThat(service.question("hello")).isEqualTo(service.question("hello"));
-        verify(provider, times(2)).embed(anyList());
+        verify(provider, times(2)).embed(anyList(), any());
+    }
+
+    @Test
+    void registryRejectsDuplicateFactoriesAndUnsupportedCapabilities() {
+        var factory = new OpenAiCompatibleFactory(new tools.jackson.databind.json.JsonMapper());
+        assertThatIllegalStateException().isThrownBy(
+                () -> new ModelProviderRegistry(List.of(factory, factory), List.of()))
+                .withMessageContaining("OPENAI_COMPATIBLE");
+        var registry = new ModelProviderRegistry(List.of(factory), List.of());
+        assertThat(registry.embedding(settings.embedding())).isSameAs(factory);
+        assertThatIllegalArgumentException().isThrownBy(() -> registry.generation(settings.generation()))
+                .withMessageContaining("Unsupported generation provider");
     }
 
     @Test
     void missingCredentials() {
-        var client = new ModelConfiguration(new tools.jackson.databind.json.JsonMapper());
+        var client = TestProviders.clients(new tools.jackson.databind.json.JsonMapper());
         assertThatThrownBy(() -> client.embeddingProvider(settings).embed(List.of("input"))).isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> client.sqlGenerationProvider(settings).generate("system", "question")).isInstanceOf(ApiException.class);
     }

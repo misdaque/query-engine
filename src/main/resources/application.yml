@@ -63,7 +63,7 @@ nl2sql:
     provider: OPENAI_COMPATIBLE
     url: ${nl2sql.provider.url:http://localhost:11434/v1}
     key: ${nl2sql.provider.key:ollama}
-    model: ${nl2sql.provider.model:${NL2SQL_LLM_MODEL:qwen2.5-coder:7b}}
+    model: ${nl2sql.provider.model:${NL2SQL_LLM_MODEL:qwen2.5-coder:14b}}
     profile: STRUCTURED_JSON
     temperature: ${nl2sql.provider.temperature:${NL2SQL_LLM_TEMPERATURE:0.0}}
     max-tokens: 1500
@@ -74,7 +74,7 @@ nl2sql:
       provider: OPENAI_COMPATIBLE
       url: http://localhost:11434/v1
       key: ollama
-      model: qwen2.5-coder:7b
+      model: qwen2.5-coder:14b
       profile: STRUCTURED_JSON
       temperature: 0.0
       max-tokens: 250

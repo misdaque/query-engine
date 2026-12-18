@@ -151,7 +151,7 @@ class PromptComparisonTest {
 
     record Call(String content, int promptTokens, int completionTokens, long ms) {}
 
-    // Use the same local chat request as the application, reading usage fields its client discards.
+    // Read usage directly from the local chat endpoint for each benchmark attempt.
     private Call invoke(String system, String input) throws Exception {
         var provider = settings.generation();
         var payload = json.writeValueAsString(Map.of("model", provider.model(), "temperature", 0.0,

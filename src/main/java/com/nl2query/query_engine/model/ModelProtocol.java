@@ -3,13 +3,19 @@ package com.nl2query.query_engine.model;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties.*;
 
+import tools.jackson.databind.JsonNode;
+
 import java.util.*;
 
-/** Protocol adapters handle wire format only. Each instance belongs to one endpoint. */
-interface ModelClient {
-    List<float[]> embed(Embedding config, List<String> inputs);
+/** Wire helpers shared by the two built-in HTTP adapters. */
+final class ModelProtocol {
+    private ModelProtocol() {}
 
-    String generate(Generation config, String instructions, String input);
+    static Long count(JsonNode node, String field) {
+        var value = node.path(field);
+        return value.isIntegralNumber() && value.canConvertToLong() && value.asLong() >= 0
+                ? value.asLong() : null;
+    }
 
     static ApiException incomplete(String reason) {
         return switch (reason) {
@@ -22,7 +28,7 @@ interface ModelClient {
         };
     }
 
-    default Map<String, Object> embeddingBody(Embedding config, List<String> inputs) {
+    static Map<String, Object> embeddingBody(Embedding config, List<String> inputs) {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", config.model());
         body.put("input", inputs);
@@ -30,7 +36,7 @@ interface ModelClient {
         return body;
     }
 
-    default List<Map<String, String>> messages(String instructions, String input) {
+    static List<Map<String, String>> messages(String instructions, String input) {
         return List.of(Map.of("role", "system", "content", instructions),
                 Map.of("role", "user", "content", input));
     }

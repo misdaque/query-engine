@@ -1,32 +1,42 @@
 package com.nl2query.query_engine.model;
 
+import static com.nl2query.query_engine.model.ModelProtocol.*;
+
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties.*;
+import com.nl2query.query_engine.usage.TokenUsage;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.*;
 
 /** Native Ollama endpoints use a server root URL and non-streaming responses. */
-final class OllamaClient implements ModelClient {
+final class OllamaClient {
     private final ModelHttpClient http;
 
     OllamaClient(Endpoint endpoint, JsonMapper json) {
         http = new ModelHttpClient(endpoint, json);
     }
 
-    public List<float[]> embed(Embedding config, List<String> inputs) {
+    ModelResponse<List<float[]>> embed(Embedding config, List<String> inputs) {
         var body = embeddingBody(config, inputs);
         body.put("truncate", false);
-        var vectors = http.post("/api/embed", body).path("embeddings");
-        if (!vectors.isArray() || vectors.size() != inputs.size())
+        var response = http.post("/api/embed", body);
+        Long input = count(response, "prompt_eval_count");
+        var tokens = input == null ? TokenUsage.UNKNOWN : TokenUsage.reported(input, 0L, input);
+        return new ModelResponse<>(tokens, () -> vectors(response.path("embeddings"), inputs.size()));
+    }
+
+    private List<float[]> vectors(JsonNode vectors, int size) {
+        if (!vectors.isArray() || vectors.size() != size)
             throw ApiException.unavailable("Embedding batch");
         var result = new ArrayList<float[]>();
         for (var vector : vectors) result.add(http.vector(vector));
         return result;
     }
 
-    public String generate(Generation config, String instructions, String input) {
+    ModelResponse<String> generate(Generation config, String instructions, String input) {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", config.model());
         body.put("stream", false);
@@ -45,9 +55,14 @@ final class OllamaClient implements ModelClient {
             if (config.profile().jsonResponse) body.put("format", "json");
         }
         var result = http.post(completion ? "/api/generate" : "/api/chat", body);
+        var tokens = TokenUsage.reported(count(result, "prompt_eval_count"), count(result, "eval_count"), null);
+        return new ModelResponse<>(tokens, () -> content(result, completion));
+    }
+
+    private String content(JsonNode result, boolean completion) {
         String reason = result.path("done_reason").asString("");
         if (!result.path("done").asBoolean(false) || !"stop".equals(reason))
-            throw ModelClient.incomplete(reason);
+            throw incomplete(reason);
         return (completion ? result.path("response") : result.path("message").path("content")).asString("");
     }
 }

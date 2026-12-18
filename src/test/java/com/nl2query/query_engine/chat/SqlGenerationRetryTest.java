@@ -55,7 +55,7 @@ class SqlGenerationRetryTest {
         when(catalog.access(version)).thenReturn(access);
         when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var embeddings = mock(EmbeddingService.class);
-        when(embeddings.question(QUESTION)).thenReturn("vector");
+        when(embeddings.lookup(eq(QUESTION), any())).thenReturn(new EmbeddingService.QuestionEmbedding("vector", false));
         when(cache.search("guest", QUESTION, access))
                 .thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         when(retrieval.retrieve(QUESTION, "vector", access, true))
@@ -65,7 +65,7 @@ class SqlGenerationRetryTest {
         var prompts = mock(SqlPromptBuilder.class);
         when(prompts.instructions()).thenReturn("rules");
         when(prompts.input(eq(QUESTION), any(), isNull())).thenReturn(QUESTION);
-        when(rationales.rationale(anyString(), any(), any())).thenAnswer(call -> call.getArgument(2));
+        when(rationales.rationale(anyString(), any(), any(), any())).thenAnswer(call -> call.getArgument(2));
         chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
                 embeddings, cache, retrieval, new LlmSqlGenerator(new StructuredSqlStrategy(prompts), provider),
                 new SqlValidator(), executor, rationales, settings);
@@ -82,7 +82,7 @@ class SqlGenerationRetryTest {
         var id = UUID.randomUUID();
         when(history.begin(any(), any(), any(), isNull(), any())).thenReturn(id);
         when(settings.generation()).thenReturn(mock(QueryEngineProperties.Generation.class));
-        when(provider.generate(anyString(), anyString())).thenReturn("rejected-private-text", """
+        when(provider.generate(anyString(), anyString(), any())).thenReturn("rejected-private-text", """
                 {"status":"SUCCESS","sql":"SELECT student_name FROM academic.student WHERE student_name = :private_name LIMIT 873",
                  "parameters":[{"name":"private_name","type":"VARCHAR","value":"private-value"}],"clarification":null}
                 """);
@@ -101,7 +101,7 @@ class SqlGenerationRetryTest {
     @CsvSource({"MISSING_RELATIONSHIP,MODEL_MISSING_RELATIONSHIP,connect",
             "untrusted-private-reason,MODEL_UNSPECIFIED,without giving a reason"})
     void onlyKnownModelReasonsReachTheUserAndLog(String reason, String expectedCode, String message) {
-        when(provider.generate(anyString(), anyString())).thenReturn("""
+        when(provider.generate(anyString(), anyString(), any())).thenReturn("""
                 {"status":"REJECTED","reason":"%s","sql":null,"parameters":[],"clarification":null}
                 """.formatted(reason));
         assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true)).isInstanceOf(ApiException.class)
@@ -114,10 +114,10 @@ class SqlGenerationRetryTest {
 
     @Test
     void emptyAnswerExplainsFailureAfterRetries() {
-        when(provider.generate(anyString(), anyString())).thenReturn(" ");
+        when(provider.generate(anyString(), anyString(), any())).thenReturn(" ");
         assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true)).isInstanceOf(ApiException.class)
                 .hasMessageContaining("empty answer");
-        verify(provider, times(4)).generate(anyString(), anyString());
+        verify(provider, times(4)).generate(anyString(), anyString(), any());
         verifyNoInteractions(executor);
     }
 
@@ -143,12 +143,12 @@ class SqlGenerationRetryTest {
                 {"status":"SUCCESS","sql":"SELECT student_name FROM academic.student","parameters":[],
                 "clarification":null,"rationale":{"approach":"LIST","why":"Student names identify each person on the list."}}
                 """;
-        when(provider.generate(anyString(), eq(QUESTION))).thenReturn(
+        when(provider.generate(anyString(), eq(QUESTION), any())).thenReturn(
                 raw.replace("student_name", "missing").replace("Student names", "Rejected names"), raw);
         when(executor.execute(any())).thenReturn(new QueryExecutor.Result(List.of("student_name"), List.of(), false));
         var response = chat.askAsGuest(QUESTION, true);
         assertThat(response.explanation().rationale()).isEqualTo("Student names identify each person on the list.");
-        verify(provider, times(2)).generate(anyString(), eq(QUESTION));
+        verify(provider, times(2)).generate(anyString(), eq(QUESTION), any());
         verify(executor).execute(any());
     }
 
@@ -158,7 +158,7 @@ class SqlGenerationRetryTest {
                 {"status":"SUCCESS","sql":"SELECT student_name FROM academic.student WHERE student_name = 'private-value'",
                  "parameters":[],"clarification":null}
                 """;
-        when(provider.generate(anyString(), eq(QUESTION))).thenReturn("{}", invalid);
+        when(provider.generate(anyString(), eq(QUESTION), any())).thenReturn("{}", invalid);
         assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.code).isEqualTo("REJECTED");
@@ -166,7 +166,7 @@ class SqlGenerationRetryTest {
                     assertThat(e.getMessage()).doesNotContain("private-value", "SQL");
                 });
         var prompts = ArgumentCaptor.forClass(String.class);
-        verify(provider, times(4)).generate(prompts.capture(), eq(QUESTION));
+        verify(provider, times(4)).generate(prompts.capture(), eq(QUESTION), any());
         assertThat(prompts.getAllValues().getFirst()).isEqualTo("rules");
         assertThat(prompts.getValue()).contains("Hardcoded string literals", "Preserve the original user intent")
                 .doesNotContain("private-value");
@@ -181,9 +181,9 @@ class SqlGenerationRetryTest {
     @ValueSource(strings = {"REJECTED", "CLARIFICATION_REQUIRED", "UNAVAILABLE"})
     void stopsOnNonSqlFailures(String code) {
         if (code.equals("UNAVAILABLE")) {
-            when(provider.generate(anyString(), anyString())).thenThrow(ApiException.unavailable("Model"));
+            when(provider.generate(anyString(), anyString(), any())).thenThrow(ApiException.unavailable("Model"));
         } else {
-            when(provider.generate(anyString(), anyString())).thenReturn("""
+            when(provider.generate(anyString(), anyString(), any())).thenReturn("""
                     {"status":"%s","sql":null,"parameters":[],"clarification":%s}
                     """.formatted(code, code.equals("REJECTED") ? "null" : "\"Which student?\""));
         }
@@ -194,7 +194,7 @@ class SqlGenerationRetryTest {
                     assertThat(e.diagnostics.generationAttempts()).isOne();
                     assertThat(e.diagnostics.validationFailures()).isEmpty();
                 });
-        verify(provider).generate(anyString(), anyString());
+        verify(provider).generate(anyString(), anyString(), any());
         assertThat(events.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
                 .doesNotContain("Which student?", QUESTION));
         verifyNoInteractions(executor);
@@ -203,16 +203,16 @@ class SqlGenerationRetryTest {
     @Test
     void explanationOutageStillReturnsVerifiedStepsWithoutReexecutingSql() {
         when(settings.generation()).thenReturn(mock(QueryEngineProperties.Generation.class));
-        when(provider.generate(anyString(), eq(QUESTION))).thenReturn("""
+        when(provider.generate(anyString(), eq(QUESTION), any())).thenReturn("""
                 {"status":"SUCCESS","sql":"SELECT student_name FROM academic.student","parameters":[],"clarification":null}
                 """);
         when(executor.execute(any())).thenReturn(new QueryExecutor.Result(List.of("student_name"), List.of(), false));
-        doThrow(ApiException.unavailable("explanation")).when(rationales).rationale(anyString(), any(), any());
+        doThrow(ApiException.unavailable("explanation")).when(rationales).rationale(anyString(), any(), any(), any());
         var response = chat.askAsGuest(QUESTION, true);
         assertThat(response.diagnostics()).containsEntry("rationaleUnavailable", true);
         assertThat(response.explanation().steps()).isNotEmpty();
         assertThat(response.explanation().rationale()).isNull();
         verify(executor).execute(any());
-        verify(provider).generate(anyString(), eq(QUESTION));
+        verify(provider).generate(anyString(), eq(QUESTION), any());
     }
 }

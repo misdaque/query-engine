@@ -256,6 +256,52 @@ In Swagger, add `"readSemanticCache": false` to the JSON body of a guest questio
 
 Omitting the field allows reads by default. The server setting `--nl2sql.semantic-cache.enabled=false` overrides all clients and disables the switch. Feedback indexing stays available.
 
+## Token usage per question
+
+Expand the token count beside the answer in chat to see the model, input, output and total for each call.
+Guest queries, session queries and refinements return `diagnostics.tokenUsage`. The same snapshot is available
+on audited failures and through `GET /api/v1/queries/{queryId}?userId=...`. Older history can lack this field.
+Usage is stored in the existing `query_signature` JSON. No migration or extra inference call is required.
+
+| Query path | `embeddingCache` | Calls counted |
+|---|---|---|
+| Exact SQL hit | `SKIPPED` | No embedding or SQL generation |
+| Semantic SQL hit with a new vector | `MISS` | Question embedding |
+| Semantic SQL hit with a reused vector | `HIT` | No embedding or SQL generation |
+| SQL generation, including bypassed reads | `MISS` or `HIT` | Embedding on a vector miss and every SQL attempt |
+
+The vector cache works independently of SQL cache reads. `SEPARATE_MODEL` adds an explanation call after
+successful execution on any path. An inline explanation is part of the generation output. Schema sync
+and feedback indexing run outside the question's usage record.
+
+Use `totalInputTokens`, `totalOutputTokens` and `totalTokens` for the request totals. The `embedding`,
+`generation` and `explanation` objects give stage totals and invocation counts in `attempts`. The ordered
+`calls` list includes the operation, configured provider and model, and usage for each invocation.
+Rejected, malformed or truncated outputs count when the provider returned usage.
+
+| `measurement` | Meaning |
+|---|---|
+| `NO_CALLS` | No model was invoked. All totals are zero. |
+| `PROVIDER_REPORTED` | All call totals are known. A provider may omit the input/output split. |
+| `PARTIAL` | Some counts are available. The overall total is unknown. |
+| `UNAVAILABLE` | Calls were made without usable counts. |
+
+Unknown totals are null. Each model uses its own tokenizer, so the sum describes reported usage across
+models. Pricing, provider-side prompt caching and hardware work require separate accounting.
+
+### Adding a model provider
+
+For a new wire protocol, register a Spring bean implementing `ModelProviderRegistry.EmbeddingFactory`,
+`GenerationFactory`, or both. Give each capability a unique provider ID and override `configured` for
+provider-specific checks. Choose the ID in the corresponding model settings. Existing protocols only
+need configuration changes for models supporting an existing prompt profile.
+
+Create the client once per role. Return a `ModelResponse` for each call with normalized `TokenUsage`
+and a decoder for the already received payload. Use `TokenUsage.UNKNOWN` when counts are missing.
+The metering decorator records usage before decoding, so the decoder can handle refusals and
+incomplete output without losing the counts. Neither the factory nor the client should retain a
+query recorder. Changing the embedding identity still requires schema sync.
+
 ## Swagger walkthrough
 
 For a standalone question after schema sync, POST `/api/v1/chat/query/guest` with

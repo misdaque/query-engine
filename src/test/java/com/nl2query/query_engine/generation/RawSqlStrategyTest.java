@@ -86,8 +86,8 @@ class RawSqlStrategyTest {
     void emptyCompletionGetsAPrefixAndStillRequiresAValidRead() {
         var provider = mock(SqlGenerationProvider.class);
         var gen = new LlmSqlGenerator(strategy, provider);
-        when(provider.generate(anyString(), endsWith("[SQL]"))).thenReturn("");
-        when(provider.generate(anyString(), endsWith("[SQL]SELECT"))).thenReturn(
+        when(provider.generate(anyString(), endsWith("[SQL]"), any())).thenReturn("");
+        when(provider.generate(anyString(), endsWith("[SQL]SELECT"), any())).thenReturn(
                 " COUNT(*) FROM academic.student", " * FROM academic.student", " id FROM academic.student; DELETE FROM x");
         assertThatThrownBy(() -> gen.generate("Count students", context, null, Set.of()))
                 .isInstanceOfSatisfying(SqlCandidateException.class,
@@ -105,7 +105,7 @@ class RawSqlStrategyTest {
     @ValueSource(strings = {"REJECTED", "CLARIFICATION_REQUIRED"})
     void explicitStatusStopsEvenAPrefilledRetry(String status) {
         var provider = mock(SqlGenerationProvider.class);
-        when(provider.generate(anyString(), endsWith("[SQL]SELECT"))).thenReturn(status);
+        when(provider.generate(anyString(), endsWith("[SQL]SELECT"), any())).thenReturn(status);
         var gen = new LlmSqlGenerator(strategy, provider);
         assertThatThrownBy(() -> gen.generate("Count students", context, null,
                         Set.of(SqlCandidateException.Reason.FORMAT)))
@@ -116,7 +116,7 @@ class RawSqlStrategyTest {
     @Test
     void rawRejectionKeepsItsCategoryDuringPrefilledRetries() {
         var provider = mock(SqlGenerationProvider.class);
-        when(provider.generate(anyString(), endsWith("[SQL]SELECT")))
+        when(provider.generate(anyString(), endsWith("[SQL]SELECT"), any()))
                 .thenReturn("REJECTED UNSUPPORTED_CALCULATION");
         assertThatThrownBy(() -> new LlmSqlGenerator(strategy, provider)
                 .generate("Calculate a custom score", context, null, Set.of(SqlCandidateException.Reason.FORMAT)))

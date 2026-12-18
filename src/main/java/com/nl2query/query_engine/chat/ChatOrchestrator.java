@@ -11,6 +11,8 @@ import com.nl2query.query_engine.model.EmbeddingService;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
 import com.nl2query.query_engine.security.IntentGuard;
+import com.nl2query.query_engine.usage.TokenUsageCollector;
+import com.nl2query.query_engine.usage.TokenUsageSummary.*;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -101,6 +103,7 @@ public class ChatOrchestrator {
     }
 
     private static final class Trace {
+        final TokenUsageCollector usage = new TokenUsageCollector();
         final UUID queryId;
         String stage = "SESSION";
         int attempts;
@@ -111,7 +114,7 @@ public class ChatOrchestrator {
         }
 
         QueryDiagnostics snapshot(boolean failed) {
-            return new QueryDiagnostics(attempts, failures, failed ? stage : null);
+            return new QueryDiagnostics(attempts, failures, failed ? stage : null, usage.snapshot());
         }
     }
 
@@ -214,6 +217,7 @@ public class ChatOrchestrator {
                             response.source()));
         } catch (ApiException p) {
             p.queryId = id;
+            p.diagnostics = trace.snapshot(false);
             throw p;
         }
         return response;
@@ -243,8 +247,12 @@ public class ChatOrchestrator {
         diagnostics.put("semanticCandidates", List.of());
         QueryContextRetriever.Context context;
         if (search.hit() == null) {
-            String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
-            context = timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access, readCache));
+            trace.usage.embeddingCache(EmbeddingCache.MISS);
+            var embedding = timed(diagnostics, "embeddingMs",
+                    () -> embeddings.lookup(question, trace.usage.recorder(Operation.QUESTION_EMBEDDING)));
+            if (embedding.cacheHit()) trace.usage.embeddingCache(EmbeddingCache.HIT);
+            context = timed(diagnostics, "ragMs",
+                    () -> retrieval.retrieve(question, embedding.vector(), access, readCache));
             diagnostics.put("selectedChunks", context.chunks());
             diagnostics.put("semanticCandidates", context.candidates().stream()
                     .map(c -> Map.of("templateId", c.templateId(), "similarity", c.similarity())).toList());
@@ -288,6 +296,8 @@ public class ChatOrchestrator {
         UUID template = hit == null ? null : hit.templateId();
         trace.stage = "AUDIT";
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
+        var snapshot = trace.snapshot(false);
+        diagnostics.put("tokenUsage", snapshot.tokenUsage());
         history.success(
                 id,
                 parent,
@@ -297,7 +307,7 @@ public class ChatOrchestrator {
                 hit == null ? settings.generation().model() : null,
                 query,
                 executed.explanation(),
-                trace.snapshot(false),
+                snapshot,
                 result.rows().size(),
                 (long) diagnostics.get("executionMs"),
                 elapsed(start));
@@ -334,7 +344,8 @@ public class ChatOrchestrator {
             diagnostics.put("generationAttempts", attempt);
             try {
                 var candidate = timed(diagnostics, "generationMs",
-                        () -> generator.generate(question, context, correction, feedback));
+                        () -> generator.generate(question, context, correction, feedback,
+                                trace.usage.recorder(Operation.SQL_GENERATION)));
                 return execute(question, candidate, context.access().version(), context.access().columns().keySet(),
                         diagnostics, trace);
             } catch (SqlCandidateException failure) {
@@ -363,7 +374,8 @@ public class ChatOrchestrator {
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
         BusinessRationale rationale = null;
         try {
-            rationale = rationales.rationale(question, query, candidate.rationale());
+            rationale = rationales.rationale(question, query, candidate.rationale(),
+                    trace.usage.recorder(Operation.QUERY_EXPLANATION));
         } catch (RuntimeException unavailable) {
             diagnostics.put("rationaleUnavailable", true);
         }

@@ -1,23 +1,36 @@
 package com.nl2query.query_engine.model;
 
+import static com.nl2query.query_engine.model.ModelProtocol.*;
+
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties.*;
+import com.nl2query.query_engine.usage.TokenUsage;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.*;
 
 /** Adapts the OpenAI-compatible embedding, chat and text completion protocols. */
-final class OpenAiCompatibleClient implements ModelClient {
+final class OpenAiCompatibleClient {
     private final ModelHttpClient http;
 
     OpenAiCompatibleClient(Endpoint endpoint, JsonMapper json) {
         http = new ModelHttpClient(endpoint, json);
     }
 
-    public List<float[]> embed(Embedding config, List<String> inputs) {
-        var data = http.post("/embeddings", embeddingBody(config, inputs)).path("data");
-        float[][] batch = new float[inputs.size()][];
+    ModelResponse<List<float[]>> embed(Embedding config, List<String> inputs) {
+        var response = http.post("/embeddings", embeddingBody(config, inputs));
+        var usage = response.path("usage");
+        Long input = count(usage, "prompt_tokens");
+        Long total = count(usage, "total_tokens");
+        var tokens = input == null && total == null ? TokenUsage.UNKNOWN
+                : TokenUsage.reported(input == null ? total : input, 0L, total);
+        return new ModelResponse<>(tokens, () -> vectors(response.path("data"), inputs.size()));
+    }
+
+    private List<float[]> vectors(JsonNode data, int size) {
+        float[][] batch = new float[size][];
         if (!data.isArray() || data.size() != batch.length)
             throw ApiException.unavailable("Embedding batch");
         for (var item : data) {
@@ -29,7 +42,7 @@ final class OpenAiCompatibleClient implements ModelClient {
         return Arrays.asList(batch);
     }
 
-    public String generate(Generation config, String instructions, String input) {
+    ModelResponse<String> generate(Generation config, String instructions, String input) {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", config.model());
         if (!config.profile().stopSequences().isEmpty())
@@ -46,9 +59,15 @@ final class OpenAiCompatibleClient implements ModelClient {
         }
         if (config.temperature() != null) body.put("temperature", config.temperature());
         var response = http.post(completion ? "/completions" : "/chat/completions", body);
-        var choice = response.path("choices").path(0);
+        var usage = response.path("usage");
+        var tokens = TokenUsage.reported(count(usage, "prompt_tokens"), count(usage, "completion_tokens"),
+                count(usage, "total_tokens"));
+        return new ModelResponse<>(tokens, () -> content(response.path("choices").path(0), completion));
+    }
+
+    private String content(JsonNode choice, boolean completion) {
         String reason = choice.path("finish_reason").asString("");
-        if (!"stop".equals(reason)) throw ModelClient.incomplete(reason);
+        if (!"stop".equals(reason)) throw incomplete(reason);
         if (!choice.path("message").path("refusal").asString("").isBlank())
             throw new ApiException(422, "REJECTED", "PROVIDER_REFUSAL",
                     "The model provider declined this request. Try asking for a specific business record or summary.");

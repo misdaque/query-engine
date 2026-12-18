@@ -9,6 +9,8 @@ import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.model.*;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
+import com.nl2query.query_engine.usage.TokenUsageCollector;
+import com.nl2query.query_engine.usage.TokenUsageSummary.*;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.*;
@@ -57,10 +59,12 @@ class IndependentModelsTest {
             bodies.put(path, JSON.readTree(exchange.getRequestBody()));
             credentials.put(path, String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
             Object response = switch (path) {
-                case "/vectors/api/embed" -> Map.of("embeddings", List.of(List.of(0, 1)));
-                case "/sql/completions" -> Map.of("choices", List.of(Map.of("finish_reason", "stop",
+                case "/vectors/api/embed" -> Map.of("embeddings", List.of(List.of(0, 1)), "prompt_eval_count", 8);
+                case "/sql/completions" -> Map.of("usage", Map.of("prompt_tokens", 101, "completion_tokens", 14),
+                        "choices", List.of(Map.of("finish_reason", "stop",
                         "text", "SELECT name FROM sales.customer WHERE city = 'Bangalore'")));
-                case "/why/chat/completions" -> Map.of("choices", List.of(Map.of("finish_reason", "stop",
+                case "/why/chat/completions" -> Map.of("usage", Map.of("total_tokens", 39),
+                        "choices", List.of(Map.of("finish_reason", "stop",
                         "message", Map.of("content", JSON.writeValueAsString(Map.of("approach", "FILTER",
                                 "why", "The city determines which customers qualify."))))));
                 case "/native/api/chat" -> Map.of("done", true, "done_reason", "stop",
@@ -68,7 +72,8 @@ class IndependentModelsTest {
                 case "/native/api/generate" -> Map.of("done", true, "done_reason", "stop", "response", "SELECT");
                 case "/generic/chat/completions" -> Map.of("choices", List.of(Map.of("finish_reason", "stop",
                         "message", Map.of("content", "SELECT"))));
-                default -> Map.of("done", true, "done_reason", "length", "response", "partial");
+                default -> Map.of("done", true, "done_reason", "length", "response", "partial",
+                        "prompt_eval_count", 30, "eval_count", 12);
             };
             var bytes = JSON.writeValueAsBytes(response);
             exchange.sendResponseHeaders(200, bytes.length);
@@ -90,7 +95,9 @@ class IndependentModelsTest {
     @Test
     void usesIndependentCredentialsAndParsesResponsesByProfile() {
         String question = "List customers in Bengaluru";
-        assertThat(embeddings.question(question)).isEqualTo("[0.0, 1.0]");
+        var usage = new TokenUsageCollector();
+        assertThat(embeddings.lookup(question, usage.recorder(Operation.QUESTION_EMBEDDING)).vector())
+                .isEqualTo("[0.0, 1.0]");
         var vector = bodies.get("/vectors/api/embed");
         assertThat(vector.path("model").asString()).isEqualTo("vector-model");
         assertThat(vector.has("dimensions")).isFalse();
@@ -100,7 +107,8 @@ class IndependentModelsTest {
 
         var access = new Access(null, Map.of("sales.customer", Map.of("name", "text", "city", "text")),
                 List.of(), Map.of());
-        var candidate = generator.generate(question, new Context(access, List.of(), List.of()), null, Set.of());
+        var candidate = generator.generate(question, new Context(access, List.of(), List.of()), null, Set.of(),
+                usage.recorder(Operation.SQL_GENERATION));
         var sql = bodies.get("/sql/completions");
         assertThat(sql.path("model").asString()).isEqualTo("custom-sql");
         assertThat(sql.path("max_tokens").asInt()).isEqualTo(345);
@@ -109,7 +117,13 @@ class IndependentModelsTest {
         assertThat(sql.path("prompt").asString()).contains("CREATE TABLE sales.customer").endsWith("[SQL]");
         assertThat(candidate.query().values()).containsEntry("city", "Bangalore");
         var validated = new SqlValidator().validate(candidate.query(), access);
-        var why = rationales.rationale(question, candidate.query(), candidate.rationale());
+        var why = rationales.rationale(question, candidate.query(), candidate.rationale(),
+                usage.recorder(Operation.QUERY_EXPLANATION));
+        var summary = usage.snapshot();
+        assertThat(summary.totalTokens()).isEqualTo(162);
+        assertThat(summary.totalInputTokens()).isNull();
+        assertThat(summary.generation()).isEqualTo(new Stage(1, 101L, 14L, 115L));
+        assertThat(summary.calls()).extracting(Call::model).containsExactly("vector-model", "custom-sql", "custom-why");
         assertThat(QueryExplanationService.explain(validated, why, false, 1).rationale())
                 .isEqualTo("The city determines which customers qualify.");
         var explanation = bodies.get("/why/chat/completions");
@@ -128,7 +142,11 @@ class IndependentModelsTest {
         assertThat(bodies.get("/generic/chat/completions").has("response_format")).isFalse();
         var nativeChat = new Generation(Protocol.OLLAMA, url + "/native", "", "any",
                 Duration.ofSeconds(3), Profile.STRUCTURED_JSON, null, 100);
-        assertThat(clients.textProvider(nativeChat).generate("rules", "question")).isEqualTo("{}");
+        var missing = new TokenUsageCollector();
+        assertThat(clients.textProvider(nativeChat).generate("rules", "question", missing.recorder(Operation.SQL_GENERATION)))
+                .isEqualTo("{}");
+        assertThat(missing.snapshot().measurement()).isEqualTo(Measurement.UNAVAILABLE);
+        assertThat(missing.snapshot().totalTokens()).isNull();
         assertThat(bodies.get("/native/api/chat").path("format").asString()).isEqualTo("json");
         var nativeSql = new Generation(Protocol.OLLAMA, url + "/native", "", "any",
                 Duration.ofSeconds(3), Profile.SQLCODER, 0.1, 300);
@@ -140,7 +158,10 @@ class IndependentModelsTest {
         assertThat(credentials.get("/native/api/generate")).isEqualTo("null");
         var incomplete = new Generation(Protocol.OLLAMA, url + "/incomplete", "", "any",
                 Duration.ofSeconds(3), Profile.SQLCODER, null, 100);
-        assertThatThrownBy(() -> clients.textProvider(incomplete).generate("rules", "question"))
+        var usage = new TokenUsageCollector();
+        assertThatThrownBy(() -> clients.textProvider(incomplete).generate("rules", "question",
+                usage.recorder(Operation.SQL_GENERATION)))
                 .isInstanceOf(ApiException.class).hasMessageContaining("Incomplete");
+        assertThat(usage.snapshot().generation()).isEqualTo(new Stage(1, 30L, 12L, 42L));
     }
 }
