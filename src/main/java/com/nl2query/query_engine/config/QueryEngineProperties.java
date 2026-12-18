@@ -135,8 +135,16 @@ public record QueryEngineProperties(
      */
     public record Retrieval(int topK, int maxContextChars) {}
 
-    /** Controls approved example reads and exact reuse of previously approved queries. */
-    public record Semantic(boolean enabled, boolean exactEnabled) {}
+    /** Both thresholds use cosine similarity. A reusable query must also qualify as an example. */
+    public record Semantic(boolean enabled, boolean exactEnabled, int topK,
+            double minSimilarity, double exampleRetrievalThreshold) {
+        public Semantic {
+            if (topK < 1 || !(0 <= exampleRetrievalThreshold
+                    && exampleRetrievalThreshold <= minSimilarity && minSimilarity <= 1))
+                throw new IllegalArgumentException(
+                        "Require positive semantic-cache.top-k and 0 <= example-retrieval-threshold <= min-similarity <= 1");
+        }
+    }
 
     /**
      * Sets the Redis session idle timeout and maximum number of retained messages.

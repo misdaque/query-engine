@@ -43,13 +43,15 @@ class SqlGenerationRetryTest {
                 Map.of("academic.student", Map.of("student_name", "varchar")), List.of(), Map.of());
         when(catalog.version()).thenReturn(version);
         when(catalog.access(version)).thenReturn(access);
-        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true));
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var embeddings = mock(EmbeddingService.class);
         when(embeddings.question(QUESTION)).thenReturn("vector");
         when(cache.search("guest", QUESTION, access))
                 .thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         when(retrieval.retrieve(QUESTION, "vector", access, true))
                 .thenReturn(new QueryContextRetriever.Context(access, List.of(), List.of()));
+        when(cache.searchSimilar(eq("guest"), eq(QUESTION), any()))
+                .thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         var prompts = mock(SqlPromptBuilder.class);
         when(prompts.instructions()).thenReturn("rules");
         when(prompts.input(eq(QUESTION), any(), isNull())).thenReturn(QUESTION);
@@ -62,7 +64,7 @@ class SqlGenerationRetryTest {
     @ParameterizedTest
     @CsvSource({"true,false", "false,true"})
     void eitherSwitchCanBypassAllSqlReads(boolean serverEnabled, boolean requestEnabled) {
-        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(serverEnabled, true));
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(serverEnabled, true, 3, 0.90, 0.80));
         when(retrieval.retrieve(eq(QUESTION), eq("vector"), any(), eq(false)))
                 .thenThrow(ApiException.unavailable("Schema index"));
         assertThatThrownBy(() -> chat.askAsGuest(QUESTION, requestEnabled))

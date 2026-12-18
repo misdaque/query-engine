@@ -33,7 +33,7 @@ class GuestQueryTest {
         var catalog = mock(SchemaCatalogRepository.class);
         var embeddings = mock(EmbeddingService.class);
         var settings = mock(QueryEngineProperties.class);
-        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true));
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var cache = mock(SqlTemplateCache.class);
         var executor = mock(QueryExecutor.class);
         var chat =

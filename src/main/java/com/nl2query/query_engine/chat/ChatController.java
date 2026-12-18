@@ -23,7 +23,7 @@ import java.util.*;
 @RequestMapping("/api/v1")
 public class ChatController {
     private static final String CACHE_OPTION =
-            "Set false to skip exact SQL reuse and cached examples. Five-star feedback still indexes SQL.";
+            "Set false to skip exact and semantic SQL reuse and cached examples. Five-star feedback still indexes SQL.";
     private final ChatOrchestrator chat;
     private final RedisSessionStore sessions;
     private final QueryAuditService history;
