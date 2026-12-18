@@ -23,26 +23,26 @@ class QueryExplanationTest {
             List.of(new SchemaLink("academic.marks", "academic.student", "student_id", "student_id"),
                     new SchemaLink("academic.student", "academic.department", "department_id", "department_id")),
             Map.of("academic.student", "student_id", "academic.department", "department_id"),
-            true, Map.of("hr.employee123", "Employee", "academic.marks.marks_obtained", "score"));
+            Map.of("hr.employee123", "Employee", "academic.marks.marks_obtained", "score"));
 
     private QueryExplanation explain(ParameterizedQuery query, BusinessRationale rationale) {
         return QueryExplanationService.explain(new SqlValidator().validate(query, access), rationale, false, 0);
     }
 
     @Test
-    void promptExamplesCarrySupportedBusinessReasonsAndActualFilterValues() throws Exception {
+    void supportedPromptExamplesCarryReasonsAndUnsupportedCalculationsStayBlocked() throws Exception {
         var examples = new ClassPathResource("prompts/postgresql/query-generation-system.txt")
                 .getContentAsString(StandardCharsets.UTF_8).lines().filter(s -> s.startsWith("{"))
                 .map(StructuredResponseParser::parseCandidate).toList();
         assertThat(examples).hasSize(4);
-        var explanations = examples.stream().map(c -> explain(c.query(), c.rationale())).toList();
+        assertThatThrownBy(() -> explain(examples.getLast().query(), examples.getLast().rationale()))
+                .isInstanceOf(SqlCandidateException.class);
+        var explanations = examples.stream().limit(3).map(c -> explain(c.query(), c.rationale())).toList();
         assertThat(explanations).allSatisfy(e -> assertThat(e.rationale()).isNotBlank());
         assertThat(explanations.getFirst().steps()).contains("Start with Employee records.",
                 "Include records where salary is greater than 100,000.");
         assertThat(explanations.get(1).steps().toString()).contains("Computer Science");
         assertThat(explanations.get(2).steps().toString()).contains("at least one", "score is greater than 80");
-        assertThat(explanations.getLast().steps().toString())
-                .contains("Computer Science", "percentage", "greater than 80%");
     }
 
     @ParameterizedTest
@@ -100,20 +100,20 @@ class QueryExplanationTest {
     }
 
     @Test
-    void reportsActualMetricOrderingBoundLimitAndIndependentTruncation() {
+    void reportsActualAggregateOrderingBoundLimitAndIndependentTruncation() {
         var query = new ParameterizedQuery("""
-                SELECT s.student_id, SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) AS pct
+                SELECT s.student_id, AVG(m.marks_obtained) AS avg_score
                 FROM academic.student s LEFT JOIN academic.marks m ON m.student_id = s.student_id
-                GROUP BY s.student_id ORDER BY pct DESC, s.student_id LIMIT :maximum
+                GROUP BY s.student_id ORDER BY avg_score DESC, s.student_id LIMIT :maximum
                 """, Map.of("maximum", 10), Map.of("maximum", "INTEGER"));
         var result = QueryExplanationService.explain(new SqlValidator().validate(query, access),
-                new BusinessRationale("RANK", "Ranking highlights the highest student percentages."), true, 2);
+                new BusinessRationale("RANK", "Ranking highlights the highest student average scores."), true, 2);
         assertThat(result.rationale()).isNotBlank();
-        assertThat(result.steps().toString()).contains("separately", "percentage", "descending", "ascending",
-                "at most 10 rows").doesNotContain("pct", ":maximum");
+        assertThat(result.steps().toString()).contains("separately", "average", "descending", "ascending",
+                "at most 10 rows").doesNotContain("avg_score", ":maximum");
         assertThat(result.limitations().toString()).contains("first 2 rows");
         assertThat(explain(query, new BusinessRationale("RANK",
-                "Ranking highlights the lowest student percentages.")).rationale()).isNull();
+                "Ranking highlights the lowest student average scores.")).rationale()).isNull();
     }
 
     @Test

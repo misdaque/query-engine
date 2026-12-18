@@ -40,19 +40,19 @@ class SqlGenerationRetryTest {
         var catalog = mock(SchemaCatalogRepository.class);
         var version = new SchemaCatalogRepository.Version(1, 1, "test");
         var access = new SchemaCatalogRepository.Access(version,
-                Map.of("academic.student", Map.of("student_name", "varchar")), List.of(), Map.of(), false);
+                Map.of("academic.student", Map.of("student_name", "varchar")), List.of(), Map.of());
         when(catalog.version()).thenReturn(version);
         when(catalog.access(version)).thenReturn(access);
-        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 5, 0.9));
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true));
         var embeddings = mock(EmbeddingService.class);
         when(embeddings.question(QUESTION)).thenReturn("vector");
-        when(cache.search(eq(QUESTION), any(), eq("vector"), eq(version)))
-                .thenReturn(new SqlTemplateCache.Search(null, List.of(), "NO_CANDIDATE"));
+        when(cache.search("guest", QUESTION, access))
+                .thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         when(retrieval.retrieve(QUESTION, "vector", access, true))
                 .thenReturn(new QueryContextRetriever.Context(access, List.of(), List.of()));
         var prompts = mock(SqlPromptBuilder.class);
         when(prompts.instructions()).thenReturn("rules");
-        when(prompts.input(eq(QUESTION), any(), isNull(), isNull())).thenReturn(QUESTION);
+        when(prompts.input(eq(QUESTION), any(), isNull())).thenReturn(QUESTION);
         when(rationales.rationale(anyString(), any(), any())).thenAnswer(call -> call.getArgument(2));
         chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
                 embeddings, cache, retrieval, new LlmSqlGenerator(new StructuredSqlStrategy(prompts), provider),
@@ -62,7 +62,7 @@ class SqlGenerationRetryTest {
     @ParameterizedTest
     @CsvSource({"true,false", "false,true"})
     void eitherSwitchCanBypassAllSqlReads(boolean serverEnabled, boolean requestEnabled) {
-        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(serverEnabled, true, 5, 0.9));
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(serverEnabled, true));
         when(retrieval.retrieve(eq(QUESTION), eq("vector"), any(), eq(false)))
                 .thenThrow(ApiException.unavailable("Schema index"));
         assertThatThrownBy(() -> chat.askAsGuest(QUESTION, requestEnabled))

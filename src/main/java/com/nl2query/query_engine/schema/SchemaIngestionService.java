@@ -3,7 +3,8 @@ package com.nl2query.query_engine.schema;
 import com.nl2query.query_engine.common.ApiException;
 
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.io.ClassPathResource;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PropertiesLoaderUtils;
 import org.springframework.stereotype.Service;
 
@@ -24,9 +25,10 @@ public class SchemaIngestionService {
     private final DataSource business;
     private final Properties vocabulary;
 
-    public SchemaIngestionService(@Qualifier("businessDataSource") DataSource business) throws IOException {
+    public SchemaIngestionService(@Qualifier("businessDataSource") DataSource business,
+            @Value("${nl2sql.vocabulary:}") Resource vocabulary) throws IOException {
         this.business = business;
-        vocabulary = PropertiesLoaderUtils.loadProperties(new ClassPathResource("demo-vocabulary.properties"));
+        this.vocabulary = vocabulary == null ? new Properties() : PropertiesLoaderUtils.loadProperties(vocabulary);
     }
 
     public record Column(String name, String type, int position, boolean nullable,
@@ -144,14 +146,6 @@ public class SchemaIngestionService {
             if (c.description() != null) text.append(" ").append(c.description());
         }
         joins.forEach(join -> text.append("\n").append(join));
-        if (table.equals(StudentPercentage.TABLE) && supportsPercentage(columns))
-            text.append("\nStudent percentage per student: ").append(StudentPercentage.EXPRESSION);
         return new Chunk(table, name, domain, description, List.copyOf(aliases), columns, text.toString());
-    }
-
-    static boolean supportsPercentage(List<Column> columns) {
-        var types = new HashMap<String, String>();
-        columns.forEach(column -> types.put(column.name(), column.type()));
-        return StudentPercentage.supported(types);
     }
 }

@@ -23,7 +23,7 @@ import java.util.*;
 @RequestMapping("/api/v1")
 public class ChatController {
     private static final String CACHE_OPTION =
-            "Set false to skip exact and semantic SQL reuse and cached examples. Five-star feedback still indexes SQL.";
+            "Set false to skip exact SQL reuse and cached examples. Five-star feedback still indexes SQL.";
     private final ChatOrchestrator chat;
     private final RedisSessionStore sessions;
     private final QueryAuditService history;
@@ -48,7 +48,7 @@ public class ChatController {
     public record Request(
             @NotBlank @Schema(example = "demo-user") String userId,
             @NotNull @Schema(description = "UUID from POST /sessions") UUID sessionId,
-            @NotBlank @Size(max = 2000) @Schema(example = "Show employees earning more than 1 lakh")
+            @NotBlank @Size(max = 2000) @Schema(example = "Count all records in [table]")
                     String question,
             @Schema(description = CACHE_OPTION, defaultValue = "true") Boolean readSemanticCache) {}
 
@@ -56,7 +56,7 @@ public class ChatController {
      * Carries a standalone guest question that can be processed without a Redis session.
      */
     public record Question(
-            @NotBlank @Size(max = 2000) @Schema(example = "Show employees earning more than 1 lakh")
+            @NotBlank @Size(max = 2000) @Schema(example = "Count all records in [table]")
                     String question,
             @Schema(description = CACHE_OPTION, defaultValue = "true") Boolean readSemanticCache) {}
 
@@ -66,7 +66,7 @@ public class ChatController {
     public record Refinement(
             @NotBlank @Schema(example = "demo-user") String userId,
             @NotNull UUID sessionId,
-            @NotBlank @Size(max = 2000) @Schema(example = "Exclude inactive employees")
+            @NotBlank @Size(max = 2000) @Schema(example = "Sort by [column]")
                     String correction,
             @Schema(description = CACHE_OPTION, defaultValue = "true") Boolean readSemanticCache) {}
 

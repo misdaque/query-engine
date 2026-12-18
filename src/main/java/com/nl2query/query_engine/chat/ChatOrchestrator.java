@@ -1,7 +1,7 @@
 package com.nl2query.query_engine.chat;
 
 import com.nl2query.query_engine.audit.QueryAuditService;
-import com.nl2query.query_engine.cache.*;
+import com.nl2query.query_engine.cache.SqlTemplateCache;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.common.QueryDiagnostics;
 import com.nl2query.query_engine.config.QueryEngineProperties;
@@ -147,7 +147,7 @@ public class ChatOrchestrator {
             trace.stage = "INTENT";
             guard.check(question);
             trace.stage = "RETRIEVAL";
-            response = run(id, parent, version, question, correction, start,
+            response = run(user, id, parent, version, question, correction, start,
                     readSemanticCache && settings.semanticCache().enabled(), trace);
         } catch (RuntimeException failure) {
             ApiException problem =
@@ -209,6 +209,7 @@ public class ChatOrchestrator {
     }
 
     private Response run(
+            String user,
             UUID id,
             UUID parent,
             SchemaCatalogRepository.Version version,
@@ -220,27 +221,16 @@ public class ChatOrchestrator {
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
         if (access.columns().isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
-        var parsed = EmployeeQueryParser.extract(question).filter(match -> {
-            // A renamed or removed demo field must not force obsolete SQL into a new prompt.
-            try {
-                validator.validate(match.query(), access);
-                return true;
-            } catch (SqlCandidateException incompatible) {
-                return false;
-            }
-        });
-        String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
-        // Schema RAG always needs the question vector. Only saved SQL reads are optional.
         SqlTemplateCache.Search search;
-        if (readCache) {
+        if (readCache && parent == null) {
             search = timed(diagnostics, "semanticSearchMs",
-                    () -> cache.search(question, parsed, vector, version));
+                    () -> cache.search(user, question, access));
         } else {
             diagnostics.put("semanticSearchMs", 0L);
             search = SqlTemplateCache.Search.disabled();
         }
         var hit = search.hit();
-        diagnostics.put("semanticCandidates", search.candidates());
+        diagnostics.put("semanticCandidates", List.of());
         diagnostics.put("cacheOutcome", search.outcome());
         diagnostics.put("equivalenceValidated", hit != null);
         diagnostics.put("llmInvoked", hit == null);
@@ -248,27 +238,27 @@ public class ChatOrchestrator {
         String source;
         Executed executed;
         if (hit != null) {
-            source = hit.score() == null ? "EXACT_CACHE" : "SEMANTIC_CACHE";
-            var selected = Set.of(EmployeeQueryParser.EMPLOYEE);
+            source = "EXACT_CACHE";
+            var selected = hit.tables();
+            diagnostics.put("embeddingMs", 0L);
             diagnostics.put("selectedTables", selected);
             diagnostics.put("generationAttempts", 0);
             if (!cache.active(hit, version)) throw stale();
             executed = execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
+            String vector = timed(diagnostics, "embeddingMs", () -> embeddings.question(question));
             var context =
                     timed(diagnostics, "ragMs", () -> retrieval.retrieve(question, vector, access, readCache));
             diagnostics.put("selectedTables", context.access().columns().keySet());
             diagnostics.put("selectedChunks", context.chunks());
             diagnostics.put("exampleCount", context.examples().size());
             executed = generateAndExecute(
-                    question, context, parsed.map(EmployeeQueryParser.Match::query).orElse(null),
-                    correction, diagnostics, trace);
+                    question, context, correction, diagnostics, trace);
         }
         var query = executed.query();
         var result = executed.result();
         UUID template = hit == null ? null : hit.templateId();
-        Double score = hit == null ? null : hit.score();
         trace.stage = "AUDIT";
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
         history.success(
@@ -276,12 +266,11 @@ public class ChatOrchestrator {
                 parent,
                 source,
                 template,
-                score,
+                null,
                 hit == null ? settings.generation().model() : null,
                 query,
                 executed.explanation(),
                 trace.snapshot(false),
-                parsed.map(EmployeeQueryParser.Match::signature).orElse(Map.of()),
                 result.rows().size(),
                 (long) diagnostics.get("executionMs"),
                 elapsed(start));
@@ -297,7 +286,7 @@ public class ChatOrchestrator {
                 result.truncated(),
                 version.schema(),
                 template,
-                score,
+                null,
                 elapsed(start),
                 diagnostics,
                 executed.explanation());
@@ -309,7 +298,6 @@ public class ChatOrchestrator {
     private Executed generateAndExecute(
             String question,
             QueryContextRetriever.Context context,
-            ParameterizedQuery expected,
             SqlGenerator.Correction correction,
             Map<String, Object> diagnostics, Trace trace) {
         var feedback = new LinkedHashSet<SqlCandidateException.Reason>();
@@ -319,12 +307,13 @@ public class ChatOrchestrator {
             diagnostics.put("generationAttempts", attempt);
             try {
                 var candidate = timed(diagnostics, "generationMs",
-                        () -> generator.generate(question, context, expected, correction, feedback));
+                        () -> generator.generate(question, context, correction, feedback));
                 return execute(question, candidate, context.access().version(), context.access().columns().keySet(),
                         diagnostics, trace);
             } catch (SqlCandidateException failure) {
                 trace.failures.add(failure.reason.name());
-                if (attempt > MAX_GENERATION_RETRIES) throw failure;
+                if (failure.reason == SqlCandidateException.Reason.CALCULATION
+                        || attempt > MAX_GENERATION_RETRIES) throw failure;
                 feedback.add(failure.reason);
                 diagnostics.put("retryReasons", feedback);
             }

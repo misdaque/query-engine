@@ -23,7 +23,6 @@ public interface SqlGenerator {
     Candidate generate(
             String question,
             Context context,
-            ParameterizedQuery expected,
             Correction correction,
             Set<Reason> feedback);
 }

@@ -3,7 +3,6 @@ package com.nl2query.query_engine.execution;
 import com.nl2query.query_engine.execution.SqlValidator.ValidatedQuery;
 
 import net.sf.jsqlparser.expression.*;
-import net.sf.jsqlparser.expression.operators.arithmetic.Division;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.relational.InExpression;
 import net.sf.jsqlparser.schema.Column;
@@ -119,10 +118,6 @@ public final class QueryExplanationService {
 
     private String projection(Expression expr, boolean output) {
         if (expr instanceof Column) return field(expr);
-        if (expr instanceof Division) {
-            if (output) approaches.add("PERCENTAGE");
-            return "the percentage of marks earned out of all possible marks combined";
-        }
         var fn = (Function) expr;
         String operation = switch (fn.getName().toUpperCase(Locale.ROOT)) {
             case "AVG" -> "AVERAGE";
@@ -165,7 +160,6 @@ public final class QueryExplanationService {
         var left = comparison.getLeftExpression();
         String measure = projection(left, true);
         String bound = value(comparison.getRightExpression());
-        if (left instanceof Division) bound += "%";
         // With several filters the same number could refer to a different field.
         if ((expr == select.getWhere() || expr == select.getHaving())
                 && boundValue(comparison.getRightExpression()) instanceof Number) {

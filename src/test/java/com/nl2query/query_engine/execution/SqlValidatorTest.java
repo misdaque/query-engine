@@ -6,7 +6,6 @@ import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.generation.StructuredResponseParser;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.*;
 import com.nl2query.query_engine.schema.SchemaLink;
-import com.nl2query.query_engine.schema.StudentPercentage;
 import com.nl2query.query_engine.security.IntentGuard;
 
 import org.junit.jupiter.api.Test;
@@ -49,8 +48,7 @@ class SqlValidatorTest {
                     List.of(new SchemaLink("academic.marks", "academic.student", "student_id", "student_id"),
                             new SchemaLink("academic.student", "academic.department", "department_id", "department_id")),
                     Map.of("hr.employee123", "employee_id", "academic.student", "student_id",
-                            "academic.department", "department_id"),
-                    true);
+                            "academic.department", "department_id"));
 
     @ParameterizedTest
     @ValueSource(
@@ -148,7 +146,7 @@ class SqlValidatorTest {
                 Map.of("billing.invoices", Map.of("id", "int8", "buyer_id", "int8"),
                         "billing.buyers", Map.of("id", "int8", "name", "text")),
                 List.of(new SchemaLink("billing.invoices", "billing.buyers", "buyer_id", "id")),
-                Map.of("billing.buyers", "id", "billing.invoices", "id"), false);
+                Map.of("billing.buyers", "id", "billing.invoices", "id"));
         var sql = "SELECT b.name FROM billing.buyers b JOIN billing.invoices i ON b.id = i.buyer_id"
                 + " WHERE i.id = :invoice";
         var query = new ParameterizedQuery(sql, Map.of("invoice", 4000000000L), Map.of("invoice", "BIGINT"));
@@ -160,27 +158,38 @@ class SqlValidatorTest {
     }
 
     @Test
-    void metricWithJoin() {
-        var query =
-                new ParameterizedQuery(
-                        """
-                        SELECT s.student_id, s.student_name, SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) AS percentage
-                        FROM academic.student s LEFT JOIN academic.marks m ON m.student_id = s.student_id
-                        GROUP BY s.student_id, s.student_name ORDER BY percentage DESC, s.student_id LIMIT :n
-                        """,
-                        Map.of("n", 2),
-                        Map.of("n", "INTEGER"));
-        assertThat(validator.validate(query, access)).isNotNull();
+    void filtersStoredPercentagesLikeAnyOtherNumericColumn() {
+        var schema = new Access(access.version(),
+                Map.of("logistics.shipments", Map.of("id", "int8", "completion_pct", "numeric")),
+                List.of(), Map.of("logistics.shipments", "id"));
+        var query = new ParameterizedQuery(
+                "SELECT id FROM logistics.shipments WHERE completion_pct > :cutoff",
+                Map.of("cutoff", 80), Map.of("cutoff", "NUMERIC"));
+        assertThat(validator.validate(query, schema).tables()).containsExactly("logistics.shipments");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "SELECT salary * 2 FROM hr.employee123",
+        "SELECT employee_id FROM hr.employee123 WHERE salary / 2 > :cutoff",
+        "SELECT employee_id FROM hr.employee123 GROUP BY employee_id HAVING SUM(salary) * 2 > :cutoff"
+    })
+    void unsupportedArithmeticStopsGeneration(String sql) {
+        assertThatThrownBy(() -> validator.validate(new ParameterizedQuery(sql,
+                Map.of("cutoff", 10), Map.of("cutoff", "NUMERIC")), access))
+                .isInstanceOfSatisfying(SqlCandidateException.class,
+                        e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.CALCULATION));
     }
 
     @Test
-    void enrollmentScopeDependsOnThePercentageQuestion() {
-        assertThat(StudentPercentage.departmentSummary("Students above 80% in Computer Science")).isTrue();
-        assertThat(StudentPercentage.departmentSummary("Student percentage in the History department")).isTrue();
-        for (var question : List.of("Students above 80% in a Computer Science course",
-                "CS students above 80% in 2026", "CS students with enrollments and their percentage",
-                "Students in the CS department", "Show average marks by teacher"))
-            assertThat(StudentPercentage.departmentSummary(question)).isFalse();
+    void unsupportedFormulasAreRejectedEvenWithValidColumns() {
+        var query = new ParameterizedQuery("""
+                SELECT s.student_id, SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) AS percentage
+                FROM academic.student s LEFT JOIN academic.marks m ON m.student_id = s.student_id
+                GROUP BY s.student_id
+                """, Map.of(), Map.of());
+        assertThatThrownBy(() -> validator.validate(query, access)).isInstanceOfSatisfying(
+                SqlCandidateException.class, e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.CALCULATION));
     }
 
     private static final String GROUPED = "SELECT student_id FROM academic.marks GROUP BY student_id HAVING ";
@@ -209,15 +218,11 @@ class SqlValidatorTest {
     }
 
     @Test
-    void percentageInHavingRequiresApprovalAndCorrectBinding() {
+    void rejectsCalculatedPercentageInHaving() {
         var sql = GROUPED + "SUM(marks_obtained) * 100.0 / NULLIF(SUM(max_marks), 0) > :score";
         var query = new ParameterizedQuery(sql, Map.of("score", 80), Map.of("score", "NUMERIC"));
-        validator.validate(query, access);
-        var disabled = new Access(access.version(), access.columns(), access.joins(), access.primaryKeys(), false);
-        assertThatThrownBy(() -> validator.validate(query, disabled)).isInstanceOfSatisfying(
-                SqlCandidateException.class, e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.METRIC));
-        assertThatThrownBy(() -> validator.validate(new ParameterizedQuery(sql, query.values(),
-                Map.of("score", "INTEGER")), access)).isInstanceOf(SqlCandidateException.class);
+        assertThatThrownBy(() -> validator.validate(query, access)).isInstanceOfSatisfying(
+                SqlCandidateException.class, e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.CALCULATION));
     }
 
     @Test

@@ -364,6 +364,8 @@ for (const item of document.querySelectorAll('#suggestions button')) {
     input.value = item.textContent;
     input.oninput();
     input.focus();
+    const slot = input.value.indexOf('[table]');
+    if (slot >= 0) input.setSelectionRange(slot, slot + '[table]'.length);
   };
 }
 $('#new').onclick = () => { newChat(); input.focus(); };

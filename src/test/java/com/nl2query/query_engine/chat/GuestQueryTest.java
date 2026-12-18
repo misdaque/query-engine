@@ -33,7 +33,7 @@ class GuestQueryTest {
         var catalog = mock(SchemaCatalogRepository.class);
         var embeddings = mock(EmbeddingService.class);
         var settings = mock(QueryEngineProperties.class);
-        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 5, 0.9));
+        when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true));
         var cache = mock(SqlTemplateCache.class);
         var executor = mock(QueryExecutor.class);
         var chat =
@@ -61,16 +61,15 @@ class GuestQueryTest {
                         new SchemaCatalogRepository.Access(
                                 version,
                                 Map.of("hr.employee123", Map.of("employee_id", "int4")),
-                                List.of(), Map.of("hr.employee123", "employee_id"),
-                                false));
+                                List.of(), Map.of("hr.employee123", "employee_id")));
         var id = UUID.randomUUID();
         when(history.begin(eq("guest"), any(UUID.class), anyString(), isNull(), eq(version)))
                 .thenReturn(id);
         var query = new ParameterizedQuery("SELECT COUNT(*) FROM hr.employee123", Map.of(), Map.of());
-        var hit = new SqlTemplateCache.Hit(UUID.randomUUID(), 1.0, query);
+        var hit = new SqlTemplateCache.Hit(UUID.randomUUID(), query, Set.of("hr.employee123"));
         when(embeddings.question("Count employees")).thenReturn("vector");
-        when(cache.search(eq("Count employees"), any(), eq("vector"), eq(version)))
-                .thenReturn(new SqlTemplateCache.Search(hit, List.of(), "MATCH"));
+        when(cache.search(eq("guest"), eq("Count employees"), any()))
+                .thenReturn(new SqlTemplateCache.Search(hit, "EXACT_MATCH"));
         when(cache.active(hit, version)).thenReturn(true);
         when(executor.execute(any()))
                 .thenReturn(new QueryExecutor.Result(List.of("count"), List.of(List.of(6)), false));

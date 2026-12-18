@@ -2,10 +2,8 @@ package com.nl2query.query_engine.generation;
 
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
-import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 import com.nl2query.query_engine.schema.SchemaLink;
-import com.nl2query.query_engine.schema.StudentPercentage;
 
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
@@ -18,7 +16,7 @@ import java.util.*;
 
 /**
  * Loads the fixed PostgreSQL instructions and builds a separate JSON message with the question,
- * approved schema, joins, metrics, and examples. It includes explicit correction details when
+ * approved schema, joins, and examples. It includes explicit correction details when
  * supplied and enforces the context size limit.
  */
 @Component
@@ -40,14 +38,12 @@ public class SqlPromptBuilder {
                         .getContentAsString(StandardCharsets.UTF_8);
     }
 
-    public String input(String question, Context context, ParameterizedQuery expected, SqlGenerator.Correction correction) {
+    public String input(String question, Context context, SqlGenerator.Correction correction) {
         var access = context.access();
         var data = new LinkedHashMap<String, Object>();
         data.put("schema", access.columns());
         data.put("primaryKeys", access.primaryKeys());
         data.put("joins", access.joins().stream().map(SchemaLink::expression).toList());
-        if (access.percentage()) data.put("studentPercentage", StudentPercentage.EXPRESSION);
-        if (expected != null) data.put("canonicalEmployeeQuery", expected);
         if (correction != null) data.put("refinement", correction);
         data.put("examples", context.examples());
         data.put("question", question);

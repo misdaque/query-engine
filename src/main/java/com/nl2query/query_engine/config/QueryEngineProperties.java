@@ -135,11 +135,8 @@ public record QueryEngineProperties(
      */
     public record Retrieval(int topK, int maxContextChars) {}
 
-    /**
-     * Controls exact and semantic template lookup, candidate count, and the minimum similarity
-     * threshold.
-     */
-    public record Semantic(boolean enabled, boolean exactEnabled, int topK, double minSimilarity) {}
+    /** Controls approved example reads and exact reuse of previously approved queries. */
+    public record Semantic(boolean enabled, boolean exactEnabled) {}
 
     /**
      * Sets the Redis session idle timeout and maximum number of retained messages.

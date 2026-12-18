@@ -13,6 +13,7 @@ import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -47,7 +48,7 @@ class SchemaDiscoveryTest {
                             END LOOP;
                         END $$
                         """);
-                var snapshot = new SchemaIngestionService(business).extract();
+                var snapshot = new SchemaIngestionService(business, null).extract();
                 assertThat(snapshot.chunks().stream()
                         .filter(chunk -> chunk.table().startsWith("scale_test."))).hasSize(1000);
             } finally {
@@ -61,7 +62,7 @@ class SchemaDiscoveryTest {
         try (var business = testPool("b"); var knowledge = testPool("k")) {
             business.getConnection().setAutoCommit(false);
             var ddl = new JdbcTemplate(business);
-            var discovery = new SchemaIngestionService(business);
+            var discovery = new SchemaIngestionService(business, new ClassPathResource("demo-vocabulary.properties"));
             var db = new JdbcTemplate(knowledge);
             var tx = new JdbcTransactionManager(knowledge);
             var config = mock(QueryEngineProperties.class);
@@ -127,7 +128,8 @@ class SchemaDiscoveryTest {
                     assertThat(original.joins()).noneMatch(link -> link.source().equals("billing.details"));
                     assertThat(original.joins()).contains(
                             new SchemaLink("billing.invoices", "billing.buyers", "buyer_id", "id"));
-                    assertThat(original.percentage()).isTrue();
+                    assertThat(db.queryForObject("select count(*) from business_metric where schema_version=?",
+                            Integer.class, report.schemaVersion())).isZero();
                     assertThat(retrieval.retrieve("Show invoices and receipts", fixture, original, true)
                             .access().columns()).containsOnlyKeys("billing.buyers", "billing.invoices", "public.receipts");
                     assertThat(retrieval.retrieve("Count staff members", fixture, original, true)
@@ -156,7 +158,7 @@ class SchemaDiscoveryTest {
                     var last = catalog.access(catalog.version());
                     assertThat(last.columns()).doesNotContainKey("billing.invoices");
                     assertThat(last.joins()).noneMatch(link -> link.source().equals("billing.invoices"));
-                    assertThat(last.percentage()).isFalse();
+                    assertThat(last.columns().get("academic.marks")).doesNotContainKey("marks_obtained");
                 });
             } finally {
                 business.getConnection().rollback();

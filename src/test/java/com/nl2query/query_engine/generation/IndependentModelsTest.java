@@ -99,8 +99,8 @@ class IndependentModelsTest {
         assertThat(bodies.get("/vectors/api/embed").path("input").get(0).asString()).isEqualTo("document/customer");
 
         var access = new Access(null, Map.of("sales.customer", Map.of("name", "text", "city", "text")),
-                List.of(), Map.of(), false);
-        var candidate = generator.generate(question, new Context(access, List.of(), List.of()), null, null, Set.of());
+                List.of(), Map.of());
+        var candidate = generator.generate(question, new Context(access, List.of(), List.of()), null, Set.of());
         var sql = bodies.get("/sql/completions");
         assertThat(sql.path("model").asString()).isEqualTo("custom-sql");
         assertThat(sql.path("max_tokens").asInt()).isEqualTo(345);

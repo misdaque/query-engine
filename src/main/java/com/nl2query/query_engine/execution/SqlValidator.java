@@ -3,10 +3,9 @@ package com.nl2query.query_engine.execution;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
-import com.nl2query.query_engine.schema.StudentPercentage;
 
 import net.sf.jsqlparser.expression.*;
-import net.sf.jsqlparser.expression.operators.arithmetic.Division;
+import net.sf.jsqlparser.expression.operators.arithmetic.*;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.relational.EqualsTo;
 import net.sf.jsqlparser.expression.operators.relational.InExpression;
@@ -37,12 +36,16 @@ public class SqlValidator {
         final PlainSelect select;
         final Map<Column, String> resolved;
         final Access access;
+        private final Set<String> tables;
+
+        public Set<String> tables() { return tables; }
 
         private ValidatedQuery(Check check, PlainSelect select) {
             this.query = check.query;
             this.select = select;
             this.resolved = Collections.unmodifiableMap(check.resolved);
             this.access = check.access;
+            this.tables = Set.copyOf(check.referencedTables);
         }
 
         ParameterizedQuery query() {
@@ -109,6 +112,7 @@ public class SqlValidator {
     private static class Check {
         final Access access;
         final ParameterizedQuery query;
+        final Set<String> referencedTables = new HashSet<>();
         final Map<String, String> tables = new HashMap<>();
         final Map<Column, String> resolved = new IdentityHashMap<>();
         final Set<String> slots = new HashSet<>(), labels = new HashSet<>();
@@ -140,6 +144,7 @@ public class SqlValidator {
             if (!access.columns().containsKey(full)
                     || tables.containsValue(full)
                     || tables.put(key, full) != null) throw new SqlCandidateException(Reason.TABLE);
+            referencedTables.add(full);
             return full + alias(t.getAlias());
         }
 
@@ -210,6 +215,7 @@ public class SqlValidator {
             Field key = inner.field(select.getSelectItem(0).getExpression());
             requireLink(outer, key);
             String filter = inner.condition(select.getWhere(), false);
+            referencedTables.addAll(inner.referencedTables);
             slots.addAll(inner.slots);
             resolved.putAll(inner.resolved);
             return outer.sql() + operator + "(SELECT " + key.sql() + " FROM " + table
@@ -236,7 +242,15 @@ public class SqlValidator {
             if (!(expr instanceof BinaryExpression comparison)
                     || !Set.of("=", "<>", "<", "<=", ">", ">=")
                             .contains(comparison.getStringExpression())) throw new SqlCandidateException(failure);
+            rejectArithmetic(comparison.getLeftExpression());
+            rejectArithmetic(comparison.getRightExpression());
             return comparison;
+        }
+
+        void rejectArithmetic(Expression expr) {
+            if (expr instanceof Division || expr instanceof Multiplication
+                    || expr instanceof Addition || expr instanceof Subtraction)
+                throw new SqlCandidateException(Reason.CALCULATION);
         }
 
         String condition(Expression expr, boolean allowLookup) {
@@ -249,7 +263,7 @@ public class SqlValidator {
                 return lookup(field(in.getLeftExpression()), " IN ", in.getRightExpression());
             }
             var comparison = comparison(expr, Reason.GRAMMAR);
-            if (comparison.getLeftExpression() instanceof Function || comparison.getLeftExpression() instanceof Division)
+            if (comparison.getLeftExpression() instanceof Function)
                 throw new SqlCandidateException(Reason.HAVING);
             var c = field(comparison.getLeftExpression());
             if (comparison.getRightExpression() instanceof ParenthesedSelect sub) {
@@ -281,10 +295,10 @@ public class SqlValidator {
                 return having(and.getLeftExpression()) + " AND " + having(and.getRightExpression());
             var comparison = comparison(expr, Reason.HAVING);
             var left = comparison.getLeftExpression();
-            if (!(left instanceof Function || left instanceof Division))
+            if (!(left instanceof Function fn))
                 throw new SqlCandidateException(Reason.HAVING);
             String aggregate = projection(left);
-            String type = left instanceof Function fn ? aggregateType(fn) : "NUMERIC";
+            String type = aggregateType(fn);
             return aggregate + " " + comparison.getStringExpression() + " "
                     + comparisonValue(comparison, type, "threshold");
         }
@@ -307,6 +321,7 @@ public class SqlValidator {
         }
 
         String projection(Expression expr) {
+            rejectArithmetic(expr);
             if (expr instanceof Column) return field(expr).sql();
             if (expr instanceof AllColumns) throw new SqlCandidateException(Reason.FIELD);
             if (expr instanceof Function fn) {
@@ -323,27 +338,6 @@ public class SqlValidator {
                     return "COUNT(DISTINCT " + argument.sql() + ")";
                 }
                 return name + "(" + argument.sql() + ")";
-            }
-            if (expr instanceof Division) {
-                if (!access.percentage() || !StudentPercentage.supported(
-                        access.columns().getOrDefault(StudentPercentage.TABLE, Map.of())))
-                    throw new SqlCandidateException(Reason.METRIC);
-                String qualifier =
-                        tables.entrySet().stream()
-                                .filter(e -> e.getValue().equals(StudentPercentage.TABLE))
-                                .findFirst()
-                                .orElseThrow(() -> new SqlCandidateException(Reason.METRIC))
-                                .getKey();
-                for (String prefix : List.of("", qualifier + ".")) {
-                    String metric =
-                            "SUM("
-                                    + prefix
-                                    + "marks_obtained) * 100.0 / NULLIF(SUM("
-                                    + prefix
-                                    + "max_marks), 0)";
-                    if (compact(metric).equals(compact(expr.toString()))) return metric;
-                }
-                throw new SqlCandidateException(Reason.METRIC);
             }
             throw new SqlCandidateException(Reason.GRAMMAR);
         }

@@ -68,6 +68,13 @@ public class QueryAuditService {
             QueryDiagnostics diagnostics,
             String errorMessage) {}
 
+    // A versioned marker prevents legacy approvals from being silently promoted to direct reuse.
+    public static final String EXACT_REUSE_VERSION = "EXACT_V1";
+
+    public static Map<String, String> reuseSignature(UUID parent) {
+        return parent == null ? Map.of("reuse", EXACT_REUSE_VERSION) : Map.of();
+    }
+
     public Execution get(UUID id, String user) {
         return db
                 .query(
@@ -140,12 +147,11 @@ public class QueryAuditService {
             ParameterizedQuery query,
             QueryExplanation explanation,
             QueryDiagnostics diagnostics,
-            Map<String, Object> signature,
             int rows,
             long executionMs,
             long totalMs) {
         var metadata = new LinkedHashMap<String, Object>();
-        metadata.put("signature", signature);
+        metadata.put("signature", reuseSignature(parent));
         metadata.put("diagnostics", diagnostics);
         metadata.put("types", query.types());
         if (explanation != null) metadata.put("explanation", explanation);

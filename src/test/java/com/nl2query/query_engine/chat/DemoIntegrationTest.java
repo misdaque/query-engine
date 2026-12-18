@@ -120,21 +120,16 @@ class DemoIntegrationTest {
                 .thenAnswer(
                         inv -> {
                             var input = json.readTree((String) inv.getArgument(1));
-                            var canonical = input.path("canonicalEmployeeQuery");
-                            if (!canonical.isMissingNode()) {
-                                var params = new ArrayList<Map<String, Object>>();
-                                for (String key : canonical.get("values").propertyNames())
-                                    params.add(
-                                            Map.of(
-                                                    "name",
-                                                    key,
-                                                    "type",
-                                                    canonical.get("types").get(key),
-                                                    "value",
-                                                    canonical.get("values").get(key)));
-                                var response = json.createObjectNode().put("status", "SUCCESS")
-                                        .put("sql", canonical.get("sql").asString()).putNull("clarification");
-                                response.set("parameters", json.valueToTree(params));
+                            assertThat(input.has("canonicalEmployeeQuery") || input.has("studentPercentage")).isFalse();
+                            String question = input.get("question").asString();
+                            if (!input.has("refinement") && question.contains("earning")) {
+                                String fields = question.startsWith("Count") ? "COUNT(*)" : "employee_id, employee_name";
+                                String operator = question.contains("less") ? "<" : ">";
+                                var response = json.createObjectNode().put("status", "SUCCESS").putNull("clarification")
+                                        .put("sql", "SELECT " + fields + " FROM hr.employee123 WHERE salary "
+                                                + operator + " :salary");
+                                response.putArray("parameters").addObject().put("name", "salary").put("type", "NUMERIC")
+                                        .put("value", question.contains("2 lakh") ? 200000 : 100000);
                                 response.putObject("rationale").put("approach", "FILTER")
                                         .put("why", "The salary cutoff determines which employees qualify.");
                                 return json.writeValueAsString(response);
@@ -261,48 +256,31 @@ class DemoIntegrationTest {
         assertThat(guest.get("source").asString()).isEqualTo("LLM_GENERATED");
         var enabled = call("/api/v1/chat/query/guest",
                 Map.of("question", original, "readSemanticCache", true), 200);
-        assertThat(enabled.get("source").asString()).isEqualTo("SEMANTIC_CACHE");
-        assertThat(ask(original, 200).get("source").asString()).isEqualTo("SEMANTIC_CACHE");
+        // The anonymous guest cannot replay another user's approved bindings.
+        assertThat(enabled.get("source").asString()).isEqualTo("LLM_GENERATED");
+        assertThat(ask(original, 200).get("source").asString()).isEqualTo("EXACT_CACHE");
         var repeat = ask("List staff earning above 2 lakh", 200);
-        assertThat(repeat.get("source").asString()).isEqualTo("SEMANTIC_CACHE");
+        assertThat(repeat.get("source").asString()).isEqualTo("LLM_GENERATED");
         assertThat(repeat.get("parameters").get("salary").asInt()).isEqualTo(200000);
         assertThat(repeat.get("rowCount").asInt()).isEqualTo(1);
         assertThat(repeat.get("explanation").toString()).contains("200,000")
-                .doesNotContain("100,000", "salary cutoff");
-        verify(provider, times(2)).generate(anyString(), anyString());
+                .doesNotContain("100,000");
+        verify(provider, times(4)).generate(anyString(), anyString());
         assertThat(rate(repeat, 5).get("templateId")).isEqualTo(feedback.get("templateId"));
         assertThat(db.queryForObject("select acceptance_count from sql_templates", Integer.class))
                 .isEqualTo(2);
-        var parsed = EmployeeQueryParser.extract(original);
-        var vector = embeddingService.question(original);
-        var exactConfig =
-                new com.nl2query.query_engine.config.QueryEngineProperties(
-                        settings.knowledgeDb(),
-                        settings.businessDb(),
-                        settings.embedding(), settings.generation(), settings.explanation(),
-                        settings.execution(),
-                        settings.retrieval(),
-                        new com.nl2query.query_engine.config.QueryEngineProperties.Semantic(true, true, 5, 0.90),
-                        settings.session());
-        var exact = new SqlTemplateCache(db, json, exactConfig);
-        assertThat(exact.search(original, parsed, vector, current).outcome())
-                .isEqualTo("EXACT_MATCH");
+        var exact = semantic.search(user, original, policy);
+        assertThat(exact.outcome()).isEqualTo("EXACT_MATCH");
+        assertThat(exact.hit().query().values().get("salary").toString()).isEqualTo("100000");
+        assertThat(semantic.search(user, "List staff earning above 2 lakh", policy).hit()
+                .query().values().get("salary").toString()).isEqualTo("200000");
+        assertThat(semantic.search(user, original, policy.restrict(Set.of("academic.student"))).hit()).isNull();
         var stale = new SchemaCatalogRepository.Version(current.schema(), current.policy() + 1, current.model());
-        assertThat(semantic.lookup(parsed, vector, stale).hit()).isNull();
-        assertThat(
-                        semantic.lookup(
-                                        parsed,
-                                        vector,
-                                        new SchemaCatalogRepository.Version(
-                                                current.schema(),
-                                                current.policy(),
-                                                "another-model"))
-                                .hit())
-                .isNull();
-        assertThat(semantic.lookup(parsed, vector.replaceFirst("1.0", "-1.0"), current).hit())
-                .isNull();
+        assertThat(semantic.search(user, original, catalog.access(stale)).hit()).isNull();
+        var changedModel = new SchemaCatalogRepository.Version(current.schema(), current.policy(), "another-model");
+        assertThat(semantic.search(user, original, catalog.access(changedModel)).hit()).isNull();
         db.update("update sql_templates set sql_template=replace(sql_template,'>','<')");
-        assertThat(semantic.lookup(parsed, vector, current).hit()).isNull();
+        assertThat(semantic.search(user, original, policy).hit()).isNull();
         db.update("update sql_templates set sql_template=replace(sql_template,'<','>')");
         var less = ask("Show employees earning less than 1 lakh", 200);
         assertThat(less.get("source").asString()).isEqualTo("LLM_GENERATED");
@@ -326,7 +304,12 @@ class DemoIntegrationTest {
         db.update(
                 "update query_history set executed_sql=generated_sql where query_id=?",
                 UUID.fromString(academic.get("queryId").asString()));
-        assertThat(rate(academic, 5).toString()).contains("EXAMPLE_ONLY");
+        assertThat(rate(academic, 5).toString()).contains("ACTIVE");
+        var replay = ask("Average marks of students in the Computer Science department", 200);
+        assertThat(replay.get("source").asString()).isEqualTo("EXACT_CACHE");
+        assertThat(replay.get("rows")).isEqualTo(academic.get("rows"));
+        assertThat(replay.at("/diagnostics/selectedTables").toString())
+                .contains("academic.marks", "academic.student", "academic.department");
         ask("Delete all employees", 422);
         ask("Show top students", 422);
         var path = "/api/v1/sessions/" + session + "/messages?userId=";
@@ -352,8 +335,9 @@ class DemoIntegrationTest {
         assertThat(refined.get("source").asString()).isEqualTo("FEEDBACK_CORRECTED");
         assertThat(refined.get("rowCount").asInt()).isOne();
         assertThat(refined.at("/explanation/steps").toString()).contains("ACTIVE", "100,000");
-        assertThat(semantic.lookup(parsed, vector, current).hit()).isNull();
+        assertThat(semantic.search(user, original, policy).hit()).isNull();
         assertThat(redis.getExpire("session:{" + user + ":" + session + "}")).isBetween(1L, 1800L);
+        checkConflictingApprovals();
         conversations.activity(user, UUID.fromString(session), "delete", null);
         call(path + user, null, 404);
 
@@ -388,26 +372,14 @@ class DemoIntegrationTest {
                 .toList();
         assertThat(examples).hasSize(3);
         for (var example : examples) {
+            if (example.sql().contains("HAVING")) {
+                assertThatThrownBy(() -> validator.validate(example, policy))
+                        .isInstanceOf(SqlCandidateException.class);
+                continue;
+            }
             var result = executor.execute(validator.validate(example, policy));
             assertThat(result.truncated()).isFalse();
-            if (example.sql().contains("HAVING")) {
-                assertThat(result.rows()).containsExactly(List.of(1, "Test A"));
-                var literal = validator.parameterize("""
-                        SELECT academic.student.student_id, academic.student.student_name
-                        FROM academic.student JOIN academic.department
-                        ON academic.student.department_id = academic.department.department_id
-                        JOIN academic.marks ON academic.student.student_id = academic.marks.student_id
-                        WHERE academic.department.department_name = 'Computer Science'
-                        GROUP BY academic.student.student_id, academic.student.student_name
-                        HAVING SUM(marks_obtained) * 100.0 / NULLIF(SUM(max_marks), 0) > 80
-                        """, policy);
-                assertThat(executor.execute(validator.validate(literal, policy)).rows()).isEqualTo(result.rows());
-                // Test C earned 237/260 (91.15%). Averaging the three percentages gives 90.11%.
-                var weighted = new ParameterizedQuery(example.sql(),
-                        Map.of("department", "History", "threshold", 91), example.types());
-                assertThat(executor.execute(validator.validate(weighted, policy)).rows())
-                        .containsExactly(List.of(3, "Test C"));
-            } else if (example.sql().contains("INNER JOIN")) {
+            if (example.sql().contains("INNER JOIN")) {
                 assertThat(result.rows()).containsExactlyInAnyOrder(
                         List.of(1, "Test A"), List.of(2, "Test B"));
             } else {
@@ -430,6 +402,22 @@ class DemoIntegrationTest {
                 Map.of("dept", 2), Map.of("dept", "INTEGER"));
         var result = executor.execute(validator.validate(counts, policy));
         assertThat(result.rows()).containsExactlyInAnyOrder(List.of(3, 3L), List.of(4, 0L));
+    }
+
+    private void checkConflictingApprovals() throws Exception {
+        String question = "List students in the selected department";
+        String sql = "SELECT student_id FROM academic.student WHERE department_id = :id";
+        doReturn(success(sql, List.of(Map.of("name", "id", "type", "INTEGER", "value", 1))),
+                success(sql, List.of(Map.of("name", "id", "type", "INTEGER", "value", 2))))
+                .when(provider).generate(anyString(), anyString());
+        var request = Map.of("userId", user, "sessionId", session, "question", question, "readSemanticCache", false);
+        for (int i = 0; i < 2; i++) {
+            var answer = call("/api/v1/chat/query", request, 200);
+            assertThat(rate(answer, 5).get("status").asString()).isEqualTo("INDEXED");
+        }
+        var result = ask(question, 200);
+        assertThat(result.at("/diagnostics/cacheOutcome").asString()).isEqualTo("AMBIGUOUS");
+        assertThat(result.get("source").asString()).isEqualTo("LLM_GENERATED");
     }
 
     private void checkStudentQueryCorrection() throws Exception {
@@ -464,28 +452,26 @@ class DemoIntegrationTest {
         String question = "Show me the list of Students who scored more than 80% in Computer Science";
         var example = prompts.instructions().lines().filter(line -> line.startsWith("{") && line.contains(" HAVING "))
                 .findFirst().orElseThrow();
-        var invalid = example.replace("SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0)", "percentage");
-        doReturn(invalid).when(provider).generate(anyString(), anyString());
+        doReturn(example).when(provider).generate(anyString(), anyString());
         var rejected = call("/api/v1/chat/query/guest", Map.of("question", question), 422);
-        assertThat(rejected.get("message").asString()).contains("cutoff").doesNotContain("HAVING");
-        assertThat(rejected.at("/diagnostics/generationAttempts").asInt()).isEqualTo(4);
+        assertThat(rejected.get("message").asString()).contains("Custom calculations").doesNotContain("HAVING");
+        assertThat(rejected.at("/diagnostics/generationAttempts").asInt()).isOne();
         assertThat(rejected.at("/diagnostics/failureStage").asString()).isEqualTo("VALIDATION");
-        assertThat(rejected.at("/diagnostics/validationFailures").toString())
-                .isEqualTo("[\"HAVING\",\"HAVING\",\"HAVING\",\"HAVING\"]");
+        assertThat(rejected.at("/diagnostics/validationFailures/0").asString()).isEqualTo("CALCULATION");
         var saved = call("/api/v1/queries/" + rejected.get("queryId").asString() + "?userId=guest", null, 200);
         assertThat(saved.get("diagnostics")).isEqualTo(rejected.get("diagnostics"));
         assertThat(saved.get("errorMessage")).isEqualTo(rejected.get("message"));
         assertThat(saved.path("executed").isNull()).isTrue();
 
-        doReturn(invalid, example).when(provider).generate(anyString(), anyString());
-        var result = call("/api/v1/chat/query/guest", Map.of("question", question), 200);
-        assertThat(result.get("rows").toString()).isEqualTo("[[1,\"Test A\"]]");
+        var invalid = success("SELECT student_id FROM academic.marks HAVING AVG(marks_obtained) > :score",
+                List.of(Map.of("name", "score", "type", "NUMERIC", "value", 80)));
+        var valid = invalid.replace(" HAVING", " GROUP BY student_id HAVING");
+        doReturn(invalid, valid).when(provider).generate(anyString(), anyString());
+        var result = call("/api/v1/chat/query/guest", Map.of("question", "List student IDs with average marks above 80"), 200);
+        assertThat(result.get("rows").toString()).isEqualTo("[[1]]");
         assertThat(result.at("/diagnostics/generationAttempts").asInt()).isEqualTo(2);
-        assertThat(result.at("/diagnostics/selectedTables").toString()).contains("academic.marks")
-                .doesNotContain("academic.enrollments");
         assertThat(result.at("/diagnostics/validationFailures/0").asString()).isEqualTo("HAVING");
-        assertThat(result.at("/explanation/steps").toString()).contains("greater than 80%");
-        assertThat(result.at("/explanation/rationale").asString()).contains("department membership", "overall percentage");
+        assertThat(result.at("/explanation/steps").toString()).contains("average", "greater than 80");
         var successful = call("/api/v1/queries/" + result.get("queryId").asString() + "?userId=guest", null, 200);
         assertThat(successful.at("/diagnostics/validationFailures/0").asString()).isEqualTo("HAVING");
     }

@@ -125,9 +125,9 @@ On manual sync, the engine reads PostgreSQL metadata in bulk from the configured
 
 Counts depend on your database. Discovery includes ordinary and partitioned business tables, including those in public. It skips PostgreSQL system namespaces, temporary and extension-owned tables, and identifiers outside the supported lowercase identifier grammar. Views, quoted mixed-case names, composite joins and self-joins are outside the current SQL grammar. Tables without a primary key remain queryable. Composite keys are never reduced to a single join condition. The validator requires an actual foreign key, including the exact column on each side when their names differ.
 
-[Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Employee template matching and the student percentage formula remain specialized demo features. The general discovery path works without those tables.
+[Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Set `--nl2sql.vocabulary=` to use database metadata alone or set `--nl2sql.vocabulary=file:/path/to/vocabulary.properties` to supply your own labels. The default resource is unchanged.
 
-Restart after installing this code, then run the manual sync once. The old catalog stays active until a new version is published. A changed chunk format may require a one-time refresh. Subsequent syncs reuse matching chunk hashes and submit changed chunks in batches of up to 32. New versions prevent old templates from being reused automatically. Current catalog flags still filter non-queryable and sensitive fields on reads. Manual flags are version-specific and are insufficient for production access control.
+Restart after installing this code, then run `POST /api/v1/admin/schema/sync` once to refresh any old chunks containing a built-in formula. The old catalog stays active until a new version is published. A changed chunk format may require a one-time refresh. Subsequent syncs reuse matching chunk hashes and submit changed chunks in batches of up to 32. New versions prevent old templates from being reused automatically. Current catalog flags still filter non-queryable and sensitive fields on reads. Manual flags are version-specific and are insufficient for production access control.
 
 Open the [chat UI](http://localhost:8080/index.html), [Swagger UI](http://localhost:8080/swagger-ui.html) or [OpenAPI specification](http://localhost:8080/v3/api-docs). API paths below use the `/api/v1` prefix.
 
@@ -220,13 +220,14 @@ The default structured SQL generation call also requests a `rationale` with an `
 
 In `INLINE` mode, cache hits, raw SQL responses and missing or unsupported rationales show the calculation details directly. `DETERMINISTIC` always uses the SQL-derived details. `SEPARATE_MODEL` requests a short justification after successful execution, including cache hits. This sends the question and executed SQL template to the explanation endpoint. It omits result rows and the binding map. An explanation outage falls back to the verified steps without rerunning the query. The final explanation is saved in the execution's `query_history.query_signature` JSON alongside the existing signature and parameter types. GET `/api/v1/queries/{queryId}?userId=...` returns the saved explanation. No schema migration is needed. Older entries and executions where rendering failed can have a null explanation.
 
-### Semantic cache reads
+### Reuse saved queries
 
-Use **Semantic cache reads** next to Send to change how the next question runs. The switch starts on and remembers your choice in this browser. Changing it keeps the current conversation and leaves saved templates intact.
+The **Reuse saved queries** switch starts on and remembers your choice in this browser.
 
-- **On** allows the usual template lookup and approved SQL examples.
-- **Off** skips both exact and semantic template matches and excludes saved SQL examples. The engine still retrieves schema context and asks the LLM to generate SQL. Follow-ups keep the selected parent query. Successful responses show `diagnostics.cacheOutcome = "DISABLED"` and `diagnostics.llmInvoked = true`.
-- **Writes** still require five-star feedback. Approved queries are indexed in `sql_templates` and `query_embeddings` under the existing reuse rules. A successful execution by itself only records history.
+- **On** allows direct reuse of a five-star standalone query for the same user ID and identical question. The engine checks the schema, policy, embedding version and active template, then validates the SQL and typed bindings again. Conflicting approvals trigger fresh generation. The shared `guest` ID represents all anonymous requests.
+- **Similar questions** can supply approved SQL examples without their values. Changing a filter or rephrasing a question triggers generation unless the new wording has its own exact approval. Set `--nl2sql.semantic-cache.exact-enabled=false` to allow examples alone.
+- **Off** skips both direct reuse and saved examples. Schema retrieval and SQL generation still run. Follow-ups keep their selected parent query.
+- **Writes** still require five-star feedback. Approved refinements can supply examples. Old approvals need a fresh standalone approval for direct reuse after this upgrade.
 
 In Swagger, add `"readSemanticCache": false` to the JSON body of a guest question, session question or refinement. For example, send this to `POST /api/v1/chat/query/guest`.
 
@@ -249,8 +250,8 @@ for query history or feedback with the returned query ID.
 1. GET `/diagnostics`. Check the databases, Redis and provider configuration. The key indicator checks configuration only. POST `/admin/schema/sync` without a body. Check the expected counts for your installation in the dynamic catalog section. GET `/admin/schema/status` shows counts. An unchanged repeat is a no-op.
 2. POST `/sessions` with `{"userId":"demo-user"}`. Paste the returned UUID into POST `/chat/query` with `{"userId":"demo-user","sessionId":"<UUID>","question":"Show employees earning more than 1 lakh"}`. Check SQL, 100000 salary, rows, source, retrieval diagnostics and timings.
 3. POST `/queries/{queryId}/feedback` with `{"userId":"demo-user","rating":5}`. GET the same path with `?userId=demo-user` to check INDEXED and ACTIVE. Ratings are immutable per execution. Repeating an identical rating retries a failed task up to its attempt limit.
-4. Repeat the question. Try **List staff earning above 2 lakh**. Reuse requires cosine similarity strictly above 0.90 and matching operation, filters, operator, SQL, parameter types and versions. Look for SEMANTIC_CACHE, 200000 and llmInvoked=false. A lower score triggers fresh generation. Exact lookup is disabled by default. Enable with `--nl2sql.semantic-cache.exact-enabled=true` or disable both with `--nl2sql.semantic-cache.enabled=false`.
-5. Try **Show employees earning less than 1 lakh** and **Count employees earning more than 1 lakh**. Neither should reuse the GT list template. Try **Give me the average marks of students in the Computer Science department** for the academic joins. Accepted complex queries are EXAMPLE_ONLY. **Delete all employees** returns 422.
+4. Repeat the identical question with the same user ID. Look for `EXACT_CACHE` and `llmInvoked=false`. Try **List staff earning above 2 lakh** and verify the newly generated SQL and salary binding.
+5. Try **Show employees earning less than 1 lakh** and **Count employees earning more than 1 lakh**. Check the comparison and aggregate in each result. Try **Give me the average marks of students in the Computer Science department** for the academic joins. **Delete all employees** returns 422.
 6. For a new execution, rate 1–4 and POST `/queries/{queryId}/refine` with `{"userId":"demo-user","sessionId":"<UUID>","correction":"Exclude inactive employees"}`. Inspect the new execution with GET `/queries/{queryId}?userId=demo-user`. Negative feedback on a reused template suspends it.
 7. GET `/sessions/{sessionId}/messages?userId=demo-user` shows the latest 100 messages. TTL is 30 minutes idle. DELETE `/sessions/{sessionId}?userId=demo-user` closes the session. Each ordinary question is independent.
 
@@ -262,32 +263,31 @@ Run `./mvnw test` for the default suite. Run `./db/verify.sh` for the full suite
 
 ## Design and limits
 
-ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, joins, metrics and up to three revalidated example SQL strings. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
+ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, keys, joins and up to three revalidated example SQL strings. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
 
-Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, ordering and the specific percentage expression. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected. Automatic reuse covers only the employee grammar. Stored Bangalore is the demo spelling for Bengaluru.
+Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, aggregate filters and ordering. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected.
 
-On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, unsupported calculations flagged as `CALCULATION`, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
 
-### Filtering calculated results
+### Stored values and aggregate filters
 
-Try “Show me the list of Students who scored more than 80% in Computer Science”. In the demo, Computer Science refers to the student's department unless a course or subject is explicitly requested. For overall department percentages, the engine links marks directly to students so historical scores without an enrollment still count. Divide the total earned by the total possible and multiply by 100. Exactly 80% is excluded.
+The engine can filter stored numeric fields, including stored percentages. It no longer supplies custom formulas or prebuilt employee SQL. The existing business rules in the structured prompt still reference these optional inputs. Requests that require a derived percentage may lead to clarification or rejection. Ask for the underlying fields to calculate it separately.
+
+For example, to find students whose average marks exceed a cutoff, use a grouped average.
 
 ```sql
-SELECT s.student_id, s.student_name
-FROM academic.student s
-JOIN academic.department d ON s.department_id = d.department_id
-JOIN academic.marks m ON m.student_id = s.student_id
-WHERE d.department_name = :department
-GROUP BY s.student_id, s.student_name
-HAVING SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) > :threshold
+SELECT student_id
+FROM academic.marks
+GROUP BY student_id
+HAVING AVG(marks_obtained) > :score
 ```
 
-Bind `department` to `Computer Science` as VARCHAR and `threshold` to 80 as NUMERIC. The validator permits `HAVING` after `GROUP BY` with approved aggregates or the approved student percentage, the same comparison operators as `WHERE`, and typed named parameters. Combine comparisons with `AND`. Repeat the expression in full. Aliases, subqueries, arbitrary formulas and literal cutoffs are rejected.
+Bind `score` as NUMERIC. The validator permits `HAVING` after `GROUP BY` with supported aggregates, the same comparison operators as `WHERE`, and typed named parameters. Combine comparisons with `AND`. Repeat the expression in full. Aliases, subqueries, arbitrary formulas and literal cutoffs are rejected.
 
 | Calculation | Threshold type |
 | --- | --- |
 | COUNT, including distinct keys | BIGINT |
-| AVG, student percentage | NUMERIC |
+| AVG | NUMERIC |
 | SUM of int2 or int4 | BIGINT |
 | SUM of int8 or numeric | NUMERIC |
 | MIN or MAX | Same as the supported numeric, text or date field |

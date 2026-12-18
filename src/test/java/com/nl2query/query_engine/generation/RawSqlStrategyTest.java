@@ -3,7 +3,6 @@ package com.nl2query.query_engine.generation;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import com.nl2query.query_engine.cache.EmployeeQueryParser;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties.Profile;
 import com.nl2query.query_engine.execution.*;
@@ -30,7 +29,7 @@ class RawSqlStrategyTest {
             "academic.marks", Map.of("student_id", "int4", "marks_obtained", "numeric", "max_marks", "numeric"),
             "hr.employee123", Map.of("employee_id", "int8", "employee_name", "varchar", "salary", "numeric")),
             List.of(new SchemaLink("academic.marks", "academic.student", "student_id", "id")),
-            Map.of("academic.student", "id"), true);
+            Map.of("academic.student", "id"));
     private final Context context = new Context(access, List.of(), List.of());
 
     private ParameterizedQuery parse(String sql) {
@@ -42,29 +41,29 @@ class RawSqlStrategyTest {
     @Test
     void onlyApprovedTablesAreInTheDdlAndRetryFeedbackIsFixed() {
         var scoped = new Context(access.restrict(Set.of("academic.student", "academic.marks")), List.of(), List.of());
-        var prompt = strategy.prompt("Show student percentages", scoped, null, null, Set.of(SqlCandidateException.Reason.LINK));
+        var prompt = strategy.prompt("Show student percentages", scoped, null, Set.of(SqlCandidateException.Reason.LINK));
         assertThat(prompt.input()).contains("CREATE TABLE academic.student", "PRIMARY KEY (id)",
-                "FOREIGN KEY (student_id) REFERENCES academic.student (id)", "studentPercentage")
-                .endsWith("[SQL]").doesNotContain("employee");
+                "FOREIGN KEY (student_id) REFERENCES academic.student (id)")
+                .endsWith("[SQL]").doesNotContain("employee", "studentPercentage");
         assertThat(prompt.instructions()).contains("LINK").doesNotContain("JSON");
         var generic = new RawSqlStrategy(Profile.GENERIC_SQL, 10000, validator, new JsonMapper());
-        assertThat(generic.prompt("Show students", scoped, null, null, Set.of()).input())
+        assertThat(generic.prompt("Show students", scoped, null, Set.of()).input())
                 .contains("Question: Show students").doesNotContain("[SQL]");
         assertThatThrownBy(() -> new RawSqlStrategy(Profile.GENERIC_SQL, 2, validator, new JsonMapper())
-                .prompt("Show", scoped, null, null, Set.of())).isInstanceOf(ApiException.class);
+                .prompt("Show", scoped, null, Set.of())).isInstanceOf(ApiException.class);
     }
 
     @Test
-    void keepsTheApprovedFormulaAndBindsOnlyFiltersAndLimit() {
+    void bindsFiltersAggregatesAndLimit() {
         var query = parse("""
                 SELECT s.id, s.name FROM academic.student s
                 INNER JOIN academic.marks m ON m.student_id = s.id
                 WHERE s.name = 'D''Souza' AND s.active = true AND s.birthday >= '2001-01-01'
                 GROUP BY s.id, s.name
-                HAVING SUM(m.marks_obtained) * 100.0 / NULLIF(SUM(m.max_marks), 0) > 80.50
+                HAVING AVG(m.marks_obtained) > 80.50
                 ORDER BY s.id LIMIT 5;
                 """);
-        assertThat(query.sql()).contains("* 100.0 / NULLIF", "> :threshold", "LIMIT :limit")
+        assertThat(query.sql()).contains("AVG(m.marks_obtained)", "> :threshold", "LIMIT :limit")
                 .doesNotContain("Souza", "2001", "80.50");
         assertThat(query.values()).containsEntry("threshold", new BigDecimal("80.5"))
                 .containsEntry("name", "D'Souza").containsEntry("active", true)
@@ -90,15 +89,15 @@ class RawSqlStrategyTest {
         when(provider.generate(anyString(), endsWith("[SQL]"))).thenReturn("");
         when(provider.generate(anyString(), endsWith("[SQL]SELECT"))).thenReturn(
                 " COUNT(*) FROM academic.student", " * FROM academic.student", " id FROM academic.student; DELETE FROM x");
-        assertThatThrownBy(() -> gen.generate("Count students", context, null, null, Set.of()))
+        assertThatThrownBy(() -> gen.generate("Count students", context, null, Set.of()))
                 .isInstanceOfSatisfying(SqlCandidateException.class,
                         e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.FORMAT));
         var retry = Set.of(SqlCandidateException.Reason.FORMAT);
-        var candidate = gen.generate("Count students", context, null, null, retry);
+        var candidate = gen.generate("Count students", context, null, retry);
         assertThat(candidate.query().sql()).isEqualTo("SELECT COUNT(*) FROM academic.student");
         validator.validate(candidate.query(), access);
         for (int i = 0; i < 2; i++)
-            assertThatThrownBy(() -> gen.generate("Count students", context, null, null, retry))
+            assertThatThrownBy(() -> gen.generate("Count students", context, null, retry))
                     .isInstanceOf(SqlCandidateException.class);
     }
 
@@ -108,7 +107,7 @@ class RawSqlStrategyTest {
         var provider = mock(SqlGenerationProvider.class);
         when(provider.generate(anyString(), endsWith("[SQL]SELECT"))).thenReturn(status);
         var gen = new LlmSqlGenerator(strategy, provider);
-        assertThatThrownBy(() -> gen.generate("Count students", context, null, null,
+        assertThatThrownBy(() -> gen.generate("Count students", context, null,
                         Set.of(SqlCandidateException.Reason.FORMAT)))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code).isEqualTo(status))
                 .isNotInstanceOf(SqlCandidateException.class);
@@ -124,26 +123,18 @@ class RawSqlStrategyTest {
     }
 
     @Test
-    void canonicalEmployeeQueriesCannotChangeTheRequestedThreshold() {
-        var question = "List employees earning more than 1 lakh";
-        var expected = EmployeeQueryParser.extract(question).orElseThrow().query();
-        var provider = mock(SqlGenerationProvider.class);
-        when(provider.generate(anyString(), anyString())).thenReturn(
-                "SELECT hr.employee123.employee_id, hr.employee123.employee_name"
-                        + " FROM hr.employee123 WHERE hr.employee123.salary > 100000",
-                "SELECT employee_id, employee_name FROM hr.employee123 WHERE salary > 90000");
-        var generator = new LlmSqlGenerator(strategy, provider);
-        assertThat(generator.generate(question, context, expected, null, Set.of()).query()).isEqualTo(expected);
-        assertThatThrownBy(() -> generator.generate(question, context, expected, null, Set.of()))
-                .isInstanceOfSatisfying(SqlCandidateException.class,
-                        e -> assertThat(e.reason).isEqualTo(SqlCandidateException.Reason.CANONICAL));
+    void normalizesOnlyVerifiedFullyQualifiedColumns() {
+        var query = parse("SELECT hr.employee123.employee_id, hr.employee123.employee_name"
+                + " FROM hr.employee123 WHERE hr.employee123.salary > 100000");
+        assertThat(query.sql()).isEqualTo("SELECT employee_id, employee_name FROM hr.employee123 WHERE salary > :salary");
+        assertThat(query.values()).containsEntry("salary", new BigDecimal("100000"));
     }
 
     @Test
     void asksForMissingRankingMetricBeforeCallingTheProvider() {
         var provider = mock(SqlGenerationProvider.class);
         assertThatThrownBy(() -> new LlmSqlGenerator(strategy, provider)
-                .generate("Show me the top five students", context, null, null, Set.of()))
+                .generate("Show me the top five students", context, null, Set.of()))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code).isEqualTo("CLARIFICATION_REQUIRED"));
         verifyNoInteractions(provider);
     }

@@ -142,7 +142,6 @@ class PromptComparisonTest {
         data.put("joins", scope.joins().stream().map(SchemaLink::expression).toList());
         if (arm == 'C' || arm == 'D') data.put("metadata", enrichment(scope));
         if (arm == 'D' && !definitions(c.domain).isEmpty()) data.put("definitions", definitions(c.domain));
-        if ((arm == 'A' || arm == 'D') && scope.percentage()) data.put("studentPercentage", StudentPercentage.EXPRESSION);
         data.put("examples", List.of());
         data.put("question", c.question);
         String input = json.writeValueAsString(data);
@@ -226,10 +225,8 @@ class PromptComparisonTest {
                         ? "MATCH" : "MISMATCH");
             } catch (SqlCandidateException e) {
                 out.put("status", e.reason.name());
-                reasons.add(e.reason == SqlCandidateException.Reason.METRIC && (arm == 'B' || arm == 'C')
-                        ? "This calculation is unsupported. Use only supported expressions or ask for clarification."
-                        : e.reason.guidance);
-                retry = attempt < 4;
+                reasons.add(e.reason.guidance);
+                retry = e.reason != SqlCandidateException.Reason.CALCULATION && attempt < 4;
             } catch (ApiException e) {
                 out.put("status", e.code);
                 if (e.code.equals("CLARIFICATION_REQUIRED")) out.put("clarification", e.getMessage());
@@ -245,7 +242,6 @@ class PromptComparisonTest {
         assertFalse(settings.semanticCache().enabled());
         assertEquals("qwen2.5-coder:7b", settings.generation().model());
         var access = catalog.access(catalog.version());
-        assertTrue(access.percentage());
         var references = CASES.stream().map(this::reference).toList();
         assertFalse(Files.exists(output), "Archive the existing " + output + " before starting a new run");
         invoke("Return JSON only.", "Return an empty JSON object."); // unscored warm-up

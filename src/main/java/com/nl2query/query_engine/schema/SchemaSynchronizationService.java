@@ -239,17 +239,6 @@ public class SchemaSynchronizationService {
                                                                 link.sourceColumn(),
                                                                 "targetColumn",
                                                                 link.targetColumn())))));
-        if (snapshot.chunks().stream().noneMatch(chunk -> chunk.table().equals(StudentPercentage.TABLE)
-                && supportsPercentage(chunk.columns()))) return;
-        db.update(
-                """
-                insert into business_metric(metric_name,business_domain,description,calculation_definition,sql_expression,
-                  required_tables,required_columns,grouping_definition,is_approved,schema_version)
-                values ('student_percentage','Education','Percentage of total possible marks','Total obtained divided by total possible times 100',
-                  ?,'["academic.marks","academic.student"]','["marks_obtained","max_marks"]','["student_id"]',true,?)
-                """,
-                StudentPercentage.EXPRESSION,
-                version);
     }
 
     private void saveVectors(Snapshot snapshot, List<String> vectors, long version, Map<String, UUID> ids) {

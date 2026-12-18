@@ -10,7 +10,7 @@ import java.util.*;
 
 /**
  * Reads active schema and policy versions from the knowledge database. The versioned catalog
- * supplies all queryable fields, primary keys, approved joins and supported metrics.
+ * supplies all queryable fields, primary keys, approved joins and business labels.
  */
 @Repository
 public class SchemaCatalogRepository {
@@ -29,7 +29,7 @@ public class SchemaCatalogRepository {
     public record Version(long schema, long policy, String model) {}
 
     /**
-     * Holds the approved columns, join relationships, and metric permission for a version.
+     * Holds the approved columns, join relationships, and display labels for a version.
      * Retrieval can narrow this view to the tables selected for one question.
      */
     public record Access(
@@ -37,11 +37,10 @@ public class SchemaCatalogRepository {
             Map<String, Map<String, String>> columns,
             List<SchemaLink> joins,
             Map<String, String> primaryKeys,
-            boolean percentage,
             Map<String, String> labels) {
         public Access(Version version, Map<String, Map<String, String>> columns,
-                List<SchemaLink> joins, Map<String, String> primaryKeys, boolean percentage) {
-            this(version, columns, joins, primaryKeys, percentage, Map.of());
+                List<SchemaLink> joins, Map<String, String> primaryKeys) {
+            this(version, columns, joins, primaryKeys, Map.of());
         }
 
         public String label(String key) {
@@ -69,8 +68,7 @@ public class SchemaCatalogRepository {
                 names.put(table, label(table));
                 fields.keySet().forEach(field -> names.put(table + "." + field, label(table + "." + field)));
             });
-            return new Access(version, selected, links, keys,
-                    percentage && selected.containsKey(StudentPercentage.TABLE), names);
+            return new Access(version, selected, links, keys, names);
         }
     }
 
@@ -124,15 +122,6 @@ public class SchemaCatalogRepository {
                 },
                 v.schema(),
                 v.schema());
-        boolean metric =
-                StudentPercentage.supported(columns.getOrDefault(StudentPercentage.TABLE, Map.of()))
-                        && db.queryForObject(
-                                "select exists(select 1 from business_metric where schema_version=?"
-                                    + " and metric_name='student_percentage' and is_approved and"
-                                    + " sql_expression=?)",
-                                Boolean.class,
-                                v.schema(),
-                                StudentPercentage.EXPRESSION);
-        return new Access(v, columns, links, keys, metric, labels);
+        return new Access(v, columns, links, keys, labels);
     }
 }
