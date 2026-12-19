@@ -255,6 +255,7 @@ public class ChatOrchestrator {
             context = timed(diagnostics, "ragMs",
                     () -> retrieval.retrieve(question, embedding.vector(), access, readCache));
             diagnostics.put("selectedChunks", context.chunks());
+            diagnostics.put("selectedRuleKeys", context.rules().stream().map(rule -> rule.key()).toList());
             diagnostics.put("semanticCandidates", context.candidates().stream()
                     .map(c -> Map.of("templateId", c.templateId(), "similarity", c.similarity())).toList());
             // A conflicting or invalid exact approval must still force fresh generation.

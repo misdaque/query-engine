@@ -30,8 +30,8 @@ class QueryExplanationTest {
     }
 
     @Test
-    void supportedPromptExamplesCarryReasonsAndUnsupportedCalculationsStayBlocked() throws Exception {
-        var examples = new ClassPathResource("prompts/postgresql/query-generation-system.txt")
+    void supportedLegacyExamplesCarryReasonsAndUnsupportedCalculationsStayBlocked() throws Exception {
+        var examples = new ClassPathResource("legacy-generation-prompt.txt")
                 .getContentAsString(StandardCharsets.UTF_8).lines().filter(s -> s.startsWith("{"))
                 .map(StructuredResponseParser::parseCandidate).toList();
         assertThat(examples).hasSize(4);

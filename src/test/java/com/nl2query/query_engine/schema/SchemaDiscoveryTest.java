@@ -69,7 +69,7 @@ class SchemaDiscoveryTest {
             when(config.embedding()).thenReturn(new QueryEngineProperties.Embedding(
                     QueryEngineProperties.Protocol.OPENAI_COMPATIBLE, "local", "", "fixture",
                     java.time.Duration.ofSeconds(1), "v1", 1536, true, "", ""));
-            when(config.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000));
+            when(config.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000, 6));
             when(config.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
             var retrieval = new QueryContextRetriever(
                     db, config, new SqlValidator(), mock(QueryAuditService.class));
@@ -143,6 +143,7 @@ class SchemaDiscoveryTest {
                             Map.of(), Map.of());
                     assertThat(new SqlValidator().validate(query, original)).isNotNull();
 
+                    checkRuleSelection(db, retrieval, catalog, fixture);
                     clearInvocations(vectors);
                     ddl.execute("ALTER TABLE billing.buyers RENAME COLUMN name TO display_name");
                     ddl.execute("ALTER TABLE billing.buyers ADD COLUMN city text");
@@ -165,5 +166,54 @@ class SchemaDiscoveryTest {
                 business.getConnection().rollback();
             }
         }
+    }
+
+    private void checkRuleSelection(JdbcTemplate db, QueryContextRetriever retrieval,
+            SchemaCatalogRepository catalog, String vector) {
+        var scope = catalog.access(catalog.version());
+        assertThat(retrieval.retrieve("List students in physics", vector, scope, false).definitions())
+                .singleElement().asString().contains("Student lists");
+        assertThat(retrieval.retrieve("Students in CS, above 80%", vector, scope, false).definitions())
+                .anyMatch(d -> d.contains("Computer Science"))
+                .anyMatch(d -> d.contains("Raw marks"))
+                .noneMatch(d -> d.contains("Average marks"));
+        assertThat(retrieval.retrieve("Total sales value of delivered orders", vector, scope, true).definitions())
+                .hasSize(2).allMatch(d -> d.contains("DELIVERED") || d.contains("line_total"));
+        assertThat(retrieval.retrieve("Count loans by branch", vector, scope, false).definitions())
+                .singleElement().asString().contains("checkout");
+        assertThat(retrieval.retrieve("Count books", vector, scope, false).definitions()).isEmpty();
+
+        // Unrelated or unmatched definitions must not occupy the prompt.
+        db.update("""
+                insert into business_rule(rule_key, applies_to, phrases, definition, is_approved)
+                select 'rule-' || n, array['billing.invoices'], array['period ' || n], 'Period ' || n, true
+                from generate_series(1,1000) n
+                """);
+        db.update("""
+                insert into business_rule(rule_key, applies_to, required_columns, definition, is_approved)
+                values ('hidden', '{billing.invoices}', '{billing.invoices.hidden}', 'Hidden', true),
+                       ('neighbor', '{billing.buyers}', '{}', 'Adjacent table', true)
+                """);
+        var version = catalog.version();
+        db.update("""
+                insert into business_rule(rule_key, applies_to, definition)
+                values ('draft', '{billing.invoices}', 'Unapproved')
+                """);
+        assertThat(catalog.version()).isEqualTo(version);
+        assertThat(retrieval.retrieve("Invoices for PERIOD 17?", vector, catalog.access(version), false)
+                .definitions()).containsExactly("Period 17");
+        db.update("""
+                insert into business_rule(rule_key, applies_to, priority, definition, is_approved)
+                select 'default-' || n, array['billing.invoices'], n, 'Definition ' || n, true
+                from generate_series(1,10) n
+                """);
+        assertThat(catalog.version().policy()).isGreaterThan(version.policy());
+        assertThat(retrieval.retrieve("Invoices", vector, catalog.access(catalog.version()), false).definitions())
+                .containsExactly("Definition 10", "Definition 9", "Definition 8",
+                        "Definition 7", "Definition 6", "Definition 5");
+        db.update("delete from business_rule where rule_key like 'default-%'");
+        db.update("update business_rule set is_approved=false where rule_key='rule-17'");
+        assertThat(retrieval.retrieve("Invoices for period 17", vector, catalog.access(catalog.version()), false)
+                .definitions()).isEmpty();
     }
 }

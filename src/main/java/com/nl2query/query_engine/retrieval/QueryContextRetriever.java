@@ -21,6 +21,7 @@ import java.util.*;
 @Service
 public class QueryContextRetriever {
     private final JdbcTemplate db;
+    private final BusinessRules rules;
     private final QueryEngineProperties.Retrieval config;
     private final QueryEngineProperties.Semantic semantic;
     private final SqlValidator validator;
@@ -34,15 +35,25 @@ public class QueryContextRetriever {
         this.validator = validator;
         this.history = history;
         this.db = db;
+        rules = new BusinessRules(db);
         config = settings.retrieval();
         semantic = settings.semanticCache();
     }
 
     /**
-     * Passes the selected schema permissions, matching chunk IDs, and approved SQL examples to
+     * Passes selected schema permissions, chunk IDs, business rules and approved SQL examples to
      * the generation workflow.
      */
-    public record Context(Access access, List<UUID> chunks, List<Candidate> candidates) {
+    public record Context(Access access, List<UUID> chunks, List<Candidate> candidates,
+            List<BusinessRules.Rule> rules) {
+        public Context(Access access, List<UUID> chunks, List<Candidate> candidates) {
+            this(access, chunks, candidates, List.of());
+        }
+
+        public List<String> definitions() {
+            return rules.stream().map(BusinessRules.Rule::definition).distinct().toList();
+        }
+
         // Prompts receive only distinct SQL templates, never prior questions or bindings.
         public List<String> examples() {
             return candidates.stream().map(Candidate::sql).distinct().toList();
@@ -94,6 +105,8 @@ public class QueryContextRetriever {
         var matches = matchTables(words, chunks);
         var selected = new HashSet<>(matches);
         if (selected.isEmpty()) selected.add(chunks.getFirst().table());
+        // Neighbors can supply required fields, but cannot trigger unrelated default rules.
+        var anchors = Set.copyOf(selected);
         // Keep independent domains separate, but allow explicit foreign keys across schemas.
         for (int hop = 0; hop < 2; hop++) {
             var prior = Set.copyOf(selected);
@@ -110,7 +123,8 @@ public class QueryContextRetriever {
                     422, "CLARIFICATION_REQUIRED", "UNRELATED_DOMAINS",
                     "I couldn't connect these business areas using the available relationships. Which area should I query first?");
         var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
-        if (!includeExamples) return new Context(scoped, ids, List.of());
+        var applicable = rules.select(question, anchors, scoped, config.maxRules());
+        if (!includeExamples) return new Context(scoped, ids, List.of(), applicable);
         var candidates =
                 db.queryForList(
                         """
@@ -145,7 +159,7 @@ public class QueryContextRetriever {
             } catch (ApiException rejected) {
             }
         }
-        return new Context(scoped, ids, List.copyOf(validatedCandidates));
+        return new Context(scoped, ids, List.copyOf(validatedCandidates), applicable);
     }
 
     // Match "staff members" before "members". An independent mention of the shorter

@@ -1,6 +1,7 @@
 package com.nl2query.query_engine.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -146,7 +147,11 @@ public record QueryEngineProperties(
      * Limits the number of retrieved schema candidates and the character count of the dynamic
      * prompt.
      */
-    public record Retrieval(int topK, int maxContextChars) {}
+    public record Retrieval(int topK, int maxContextChars, @DefaultValue("6") int maxRules) {
+        public Retrieval {
+            if (maxRules < 1) throw new IllegalArgumentException("Provide a positive retrieval.max-rules");
+        }
+    }
 
     /** Both thresholds use cosine similarity. A reusable query must also qualify as an example. */
     public record Semantic(boolean enabled, boolean exactEnabled, int topK,

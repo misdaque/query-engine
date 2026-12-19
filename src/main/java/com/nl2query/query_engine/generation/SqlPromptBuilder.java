@@ -16,7 +16,7 @@ import java.util.*;
 
 /**
  * Loads the fixed PostgreSQL instructions and builds a separate JSON message with the question,
- * approved schema, joins, and examples. It includes explicit correction details when
+ * approved schema, joins, business definitions and examples. It includes explicit correction details when
  * supplied and enforces the context size limit.
  */
 @Component
@@ -44,6 +44,7 @@ public class SqlPromptBuilder {
         data.put("schema", access.columns());
         data.put("primaryKeys", access.primaryKeys());
         data.put("joins", access.joins().stream().map(SchemaLink::expression).toList());
+        if (!context.rules().isEmpty()) data.put("businessRules", context.definitions());
         if (correction != null) data.put("refinement", correction);
         data.put("examples", context.examples());
         data.put("question", question);

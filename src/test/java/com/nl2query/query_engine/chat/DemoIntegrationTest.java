@@ -7,7 +7,6 @@ import com.nl2query.query_engine.cache.*;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.StructuredResponseParser;
-import com.nl2query.query_engine.generation.SqlPromptBuilder;
 import com.nl2query.query_engine.model.*;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Candidate;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
@@ -20,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.*;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -27,6 +27,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.net.http.*;
 import java.util.*;
 
@@ -55,7 +56,8 @@ class DemoIntegrationTest {
     @Autowired SchemaCatalogRepository catalog;
     @Autowired EmbeddingService embeddingService;
     @Autowired SqlValidator validator;
-    @Autowired SqlPromptBuilder prompts;
+    @Value("classpath:legacy-generation-prompt.txt")
+    Resource historicalPrompt;
     @Autowired QueryExecutor executor;
     @Autowired RedisSessionStore conversations;
     @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
@@ -137,6 +139,10 @@ class DemoIntegrationTest {
                             var input = json.readTree((String) inv.getArgument(1));
                             assertThat(input.has("canonicalEmployeeQuery") || input.has("studentPercentage")).isFalse();
                             String question = input.get("question").asString();
+                            if (question.contains("lakh")) {
+                                assertThat(input.path("businessRules").toString())
+                                        .contains("Multiply by 100000").doesNotContain("Student", "loan");
+                            }
                             if (question.equals("Show employee parking spaces"))
                                 return """
                                         {"status":"REJECTED","reason":"MISSING_DATA","sql":null,
@@ -258,6 +264,8 @@ class DemoIntegrationTest {
         var first = call("/api/v1/chat/query", Map.of("userId", user, "sessionId", session,
                 "question", original, "readSemanticCache", false), 200);
         assertCacheBypassed(first);
+        assertThat(first.at("/diagnostics/selectedRuleKeys").toString())
+                .contains("hr.salary-lakh").doesNotContain("academic");
         assertThat(first.get("source").asString()).isEqualTo("LLM_GENERATED");
         assertThat(first.get("rowCount").asInt()).isEqualTo(2);
         assertThat(first.at("/explanation/rationale").asString()).contains("salary cutoff");
@@ -419,6 +427,12 @@ class DemoIntegrationTest {
         assertThatThrownBy(sync::sync).isInstanceOf(ApiException.class);
         assertThat(catalog.version()).isEqualTo(current);
         assertThatThrownBy(() -> embeddingService.question("unseen")).isInstanceOf(ApiException.class);
+
+        String approved = "Average marks of students in the Computer Science department";
+        assertThat(semantic.search(approved, policy).hit()).isNotNull();
+        db.update("update business_rule set priority = priority + 1 where rule_key = 'academic.average'");
+        assertThat(catalog.version().policy()).isGreaterThan(current.policy());
+        assertThat(semantic.search(approved, catalog.access(catalog.version())).hit()).isNull();
     }
 
     private void assertCacheBypassed(JsonNode answer) {
@@ -432,9 +446,9 @@ class DemoIntegrationTest {
         assertThat(answer.get("templateId").isNull()).isTrue();
     }
 
-    private void checkStudentRowCounts(SchemaCatalogRepository.Access policy) {
-        // Execute the actual examples given to the model against the disposable database.
-        var examples = prompts.instructions().lines()
+    private void checkStudentRowCounts(SchemaCatalogRepository.Access policy) throws java.io.IOException {
+        // Execute the historical examples against the disposable database.
+        var examples = historicalPrompt.getContentAsString(StandardCharsets.UTF_8).lines()
                 .filter(line -> line.startsWith("{") && line.contains("academic.student"))
                 .map(StructuredResponseParser::parse)
                 .toList();
@@ -541,7 +555,7 @@ class DemoIntegrationTest {
 
     private void checkPercentageAndRejection() throws Exception {
         String question = "Show me the list of Students who scored more than 80% in Computer Science";
-        var example = prompts.instructions().lines().filter(line -> line.startsWith("{") && line.contains(" HAVING "))
+        var example = historicalPrompt.getContentAsString(StandardCharsets.UTF_8).lines().filter(line -> line.startsWith("{") && line.contains(" HAVING "))
                 .findFirst().orElseThrow();
         doAnswer(inv -> {
             TokenUsageRecorder usage = inv.getArgument(2);

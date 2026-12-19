@@ -6,6 +6,7 @@ import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.execution.SemanticQueryMatcher;
 import com.nl2query.query_engine.execution.SqlValidator;
+import com.nl2query.query_engine.retrieval.BusinessRules;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
@@ -20,6 +21,7 @@ import java.util.*;
 @Service
 public class SqlTemplateCache {
     private final JdbcTemplate db;
+    private final BusinessRules rules;
     private final QueryAuditService history;
     private final SqlValidator validator;
     private final QueryEngineProperties.Semantic config;
@@ -27,6 +29,7 @@ public class SqlTemplateCache {
     public SqlTemplateCache(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
             QueryAuditService history, SqlValidator validator, QueryEngineProperties settings) {
         this.db = db;
+        rules = new BusinessRules(db);
         this.history = history;
         this.validator = validator;
         this.config = settings.semanticCache();
@@ -133,7 +136,7 @@ public class SqlTemplateCache {
             }
             var validated = validator.validate(query, access);
             if (rebindFor != null) {
-                var rebound = SemanticQueryMatcher.rebind(match.question(), rebindFor, validated);
+                var rebound = SemanticQueryMatcher.rebind(match.question(), rebindFor, validated, rules::multiplier);
                 if (rebound.isEmpty()) {
                     return new Search(null, "INCOMPATIBLE");
                 }
