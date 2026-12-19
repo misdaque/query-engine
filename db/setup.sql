@@ -40,15 +40,22 @@ SELECT NOT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') AS fresh
 \gset
 \if :fresh
     \ir knowledge.sql
+    \ir demo-rules.sql
 \else
     \echo Checking existing knowledge database
+    SELECT to_regclass('public.business_rule') IS NULL AS needs_rules
+    \gset
+    \if :needs_rules
+        \ir business-rules.sql
+        \ir demo-rules.sql
+    \endif
 \endif
 DO $$
 DECLARE
     required_table text;
 BEGIN
     FOREACH required_table IN ARRAY ARRAY[
-        'schema_version', 'policy_version', 'schema_catalog', 'column_catalog',
+        'schema_version', 'policy_version', 'business_rule', 'schema_catalog', 'column_catalog',
         'schema_relationship', 'schema_alias', 'schema_embeddings', 'business_metric',
         'sql_templates', 'query_history', 'query_embeddings', 'query_feedback', 'feedback_index_task'
     ] LOOP

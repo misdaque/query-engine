@@ -38,6 +38,7 @@ nl2sql:
   retrieval:
     top-k: 10
     max-context-chars: 10000
+    max-rules: 6
   semantic-cache:
     enabled: true
     exact-enabled: true

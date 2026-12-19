@@ -25,10 +25,20 @@ public final class SemanticQueryMatcher {
 
     private static final Pattern FILTER = Pattern.compile(
             "([a-z_ ]+) (more than|greater than|above|>|less than|below|<|at least|>=|at most|<=|equal to|=)"
-                    + " ([0-9]+(?:\\.[0-9]+)?)( lakh| lakhs)?");
+                    + " ([0-9]+(?:\\.[0-9]+)?)(?: ([a-z]+))?");
 
     public static Optional<ParameterizedQuery> rebind(
             String approved, String incoming, SqlValidator.ValidatedQuery validated) {
+        return rebind(approved, incoming, validated, (column, unit) -> Optional.empty());
+    }
+
+    @FunctionalInterface
+    public interface UnitLookup {
+        Optional<BigDecimal> multiplier(String column, String unit);
+    }
+
+    public static Optional<ParameterizedQuery> rebind(
+            String approved, String incoming, SqlValidator.ValidatedQuery validated, UnitLookup units) {
         var query = validated.query();
         String original = normalize(approved);
         String current = normalize(incoming);
@@ -56,12 +66,15 @@ public final class SemanticQueryMatcher {
         var after = FILTER.matcher(current);
         if (!before.matches() || !after.matches() || !before.group(1).equals(after.group(1))
                 || !operator(before.group(2)).equals(comparison.getStringExpression())
-                || !operator(after.group(2)).equals(comparison.getStringExpression())
-                || value(before).compareTo(new BigDecimal(prior.toString())) != 0)
+                || !operator(after.group(2)).equals(comparison.getStringExpression()))
             return Optional.empty();
 
-        return Optional.of(new ParameterizedQuery(
-                query.sql(), Map.of(parameter.getName(), value(after)), query.types()));
+        String column = validated.resolved.get(comparison.getLeftExpression());
+        var previous = value(before, column, units);
+        if (previous.isEmpty() || previous.get().compareTo(new BigDecimal(prior.toString())) != 0)
+            return Optional.empty();
+        return value(after, column, units).map(amount -> new ParameterizedQuery(
+                query.sql(), Map.of(parameter.getName(), amount), query.types()));
     }
 
     private static Optional<ParameterizedQuery> replaceLiterals(String original, String incoming,
@@ -139,8 +152,10 @@ public final class SemanticQueryMatcher {
         };
     }
 
-    private static BigDecimal value(java.util.regex.Matcher match) {
+    private static Optional<BigDecimal> value(java.util.regex.Matcher match, String column, UnitLookup units) {
         var amount = new BigDecimal(match.group(3));
-        return match.group(4) == null ? amount : amount.movePointRight(5);
+        if (match.group(4) == null) return Optional.of(amount);
+        if (column == null) return Optional.empty();
+        return units.multiplier(column, match.group(4)).map(amount::multiply);
     }
 }

@@ -6,7 +6,7 @@ The [live benchmark](../../../src/test/java/com/nl2query/query_engine/benchmark/
 
 | Configuration | System prompt | Per-question information |
 |---|---|---|
-| A · Current | [Current system prompt](../../../src/main/resources/prompts/postgresql/query-generation-system.txt), including the business rules and worked examples | Base schema and, in Education, the approved percentage formula |
+| A · Historical | [Frozen benchmark prompt](../../../src/test/resources/legacy-generation-prompt.txt), including the business rules and worked examples | Base schema and, in Education, the approved percentage formula |
 | B · Schema | Generic SQL and interpretation instructions with one unrelated JSON example | Base schema only |
 | C · Metadata | Same as B | B plus catalog labels, the first sentence of table descriptions, column comments where available, nullability and a foreign key explanation |
 | D · Definitions | Same as B | C plus a small set of domain definitions and, in Education, the approved percentage formula |

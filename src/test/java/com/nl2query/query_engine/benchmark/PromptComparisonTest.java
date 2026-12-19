@@ -4,7 +4,6 @@ import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.StructuredResponseParser;
-import com.nl2query.query_engine.generation.SqlPromptBuilder;
 import com.nl2query.query_engine.schema.*;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 
@@ -12,12 +11,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.net.http.*;
 import java.nio.file.*;
 import java.time.Duration;
@@ -30,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfEnvironmentVariable(named = "QE_PROMPT_COMPARISON", matches = "1|remove-block")
 class PromptComparisonTest {
     @Autowired SchemaCatalogRepository catalog;
-    @Autowired SqlPromptBuilder prompts;
+    @Value("classpath:legacy-generation-prompt.txt")
+    Resource historicalPrompt;
     @Autowired SqlValidator validator;
     @Autowired QueryExecutor executor;
     @Autowired QueryEngineProperties settings;
@@ -80,8 +83,7 @@ class PromptComparisonTest {
         new Case("E6", "academic", "Show the top five students.", null)
     );
 
-    private String generic() {
-        var live = prompts.instructions();
+    private String generic(String live) {
         return live.substring(0, live.indexOf("BUSINESS RULES:"))
                 .replace("the supplied percentage formula", "approved metric expressions")
                 + """
@@ -191,7 +193,8 @@ class PromptComparisonTest {
     }
 
     private void run(Case c, Access scope, char arm, List<String> expected) throws Exception {
-        var base = arm == 'A' ? prompts.instructions() : generic();
+        var baseline = historicalPrompt.getContentAsString(StandardCharsets.UTF_8);
+        var base = arm == 'A' ? baseline : generic(baseline);
         if (removeBlock) {
             assertEquals('A', arm);
             base = base.substring(0, base.indexOf("BUSINESS RULES:"))

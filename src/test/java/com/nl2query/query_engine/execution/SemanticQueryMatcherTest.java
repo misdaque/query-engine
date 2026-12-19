@@ -24,7 +24,13 @@ class SemanticQueryMatcherTest {
 
     @Test
     void extractsOnlyTheCurrentValueWithTheApprovedNameAndType() {
-        var current = SemanticQueryMatcher.rebind(QUESTION, "List employees with salary above 2.5 lakh", approved)
+        String incoming = "List employees with salary above 2.5 lakh";
+        assertThat(SemanticQueryMatcher.rebind(QUESTION, incoming, approved)).isEmpty();
+        var current = SemanticQueryMatcher.rebind(QUESTION, incoming, approved, (column, unit) -> {
+            assertThat(column).isEqualTo("hr.employee.salary");
+            assertThat(unit).isEqualTo("lakh");
+            return Optional.of(new BigDecimal("100000"));
+        })
                 .orElseThrow();
         assertThat(current.sql()).isEqualTo(approved.query().sql());
         assertThat(current.types()).isEqualTo(approved.query().types());

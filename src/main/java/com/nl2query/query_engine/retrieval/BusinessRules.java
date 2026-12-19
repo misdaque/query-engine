@@ -1,0 +1,50 @@
+package com.nl2query.query_engine.retrieval;
+
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
+
+import java.math.BigDecimal;
+import java.util.*;
+
+/** Read approved definitions only for the question's tables and permitted fields. */
+public record BusinessRules(JdbcTemplate db) {
+    public record Rule(String key, String definition) {}
+
+    public List<Rule> select(String question, Set<String> anchors, Access scope, int limit) {
+        var columns = scope.columns().entrySet().stream()
+                .flatMap(e -> e.getValue().keySet().stream().map(name -> e.getKey() + "." + name))
+                .toArray();
+        // Padded words make "cs" distinct from "physics". Split off % even in "80%".
+        return db.query("""
+                with input as materialized (
+                    select ' ' || regexp_replace(replace(lower(?), '%', ' % '),
+                            '[^[:alnum:]_%]+', ' ', 'g') || ' ' as words
+                )
+                select rule_key, definition ||
+                       coalesce(' Multiply by ' || trim_scale(multiplier)::text || '.', '')
+                from business_rule cross join input
+                where is_approved and applies_to && ? and required_columns <@ ?
+                  and (cardinality(phrases) = 0 or exists (
+                      select from unnest(phrases) as p
+                      where btrim(p) <> '' and strpos(words, ' ' || lower(btrim(p)) || ' ') > 0
+                  ))
+                order by priority desc, (cardinality(phrases) > 0) desc, rule_key
+                limit ?
+                """, (rs, i) -> new Rule(rs.getString(1), rs.getString(2)),
+                question, new SqlArrayValue("text", anchors.toArray()),
+                new SqlArrayValue("text", columns), limit);
+    }
+
+    /** Rebind only when a unit has one unambiguous conversion for the validated column. */
+    public Optional<BigDecimal> multiplier(String column, String unit) {
+        var values = db.queryForList("""
+                select distinct trim_scale(multiplier) from business_rule
+                where is_approved and multiplier is not null and required_columns = array[?]::text[]
+                  and exists (select from unnest(phrases) as p where lower(btrim(p)) = ?)
+                limit 2
+                """, BigDecimal.class, column, unit);
+        return values.size() == 1 ? Optional.of(values.getFirst()) : Optional.empty();
+    }
+}

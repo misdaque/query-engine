@@ -378,3 +378,5 @@ ALTER TABLE public.sql_templates
 -- Schema sync populates the first active version in place.
 INSERT INTO public.schema_version (version_number, status) VALUES (1, 'ACTIVE');
 INSERT INTO public.policy_version (version_number, status) VALUES (1, 'ACTIVE');
+
+\ir business-rules.sql

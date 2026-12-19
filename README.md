@@ -43,10 +43,10 @@ docker exec qe-postgres psql -X -U postgres -d postgres -f /tmp/db/setup.sql
 
 | Database | Contents |
 | --- | --- |
-| `nl2ql` | [13 knowledge tables](db/knowledge.sql), active schema and policy versions, two 1,536-dimensional vector columns, indexes and constraints |
+| `nl2ql` | [14 knowledge tables](db/knowledge.sql), active schema and policy versions, two 1,536-dimensional vector columns, indexes and constraints |
 | `nl2sql_business` | 18 tables across [academic and HR](db/business.sql), including [teaching and enrollments](db/teaching-schema.sql), [sales](db/sales.sql) and [library](db/library.sql) with synthetic sample rows |
 
-[setup.sql](db/setup.sql) uses psql commands. Run it outside a transaction. Each database initializes in its own transaction. Reruns check for required tables and skip existing installations, preserving data and history. This bootstrap script does not migrate older schemas. For a conflicting or incomplete installation, choose fresh database names with `-v knowledge_db=qe_knowledge -v business_db=qe_business` before `-f` and set both JDBC URLs below to match.
+[setup.sql](db/setup.sql) uses psql commands. Run it outside a transaction. Each database initializes in its own transaction. Reruns check for required tables and preserve existing data and history. An existing demo without the rule catalog receives the catalog and demo definitions once. Other legacy schema changes still require their own migrations. For a conflicting or incomplete installation, choose fresh database names with `-v knowledge_db=qe_knowledge -v business_db=qe_business` before `-f` and set both JDBC URLs below to match.
 
 ### Academic courses, teachers and enrollments
 
@@ -125,11 +125,40 @@ On manual sync, the engine reads PostgreSQL metadata in bulk from the configured
 
 Counts depend on your database. Discovery includes ordinary and partitioned business tables, including those in public. It skips PostgreSQL system namespaces, temporary and extension-owned tables, and identifiers outside the supported lowercase identifier grammar. Views, quoted mixed-case names, composite joins and self-joins are outside the current SQL grammar. Tables without a primary key remain queryable. Composite keys are never reduced to a single join condition. The validator requires an actual foreign key, including the exact column on each side when their names differ.
 
-[Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Set `--nl2sql.vocabulary=` to use database metadata alone or set `--nl2sql.vocabulary=file:/path/to/vocabulary.properties` to supply your own labels. The default resource is unchanged.
+[Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Set `--nl2sql.vocabulary=` to use database metadata alone or set `--nl2sql.vocabulary=file:/path/to/vocabulary.properties` to supply your own labels. Business definitions live in the knowledge database.
 
 Restart after installing this code, then run `POST /api/v1/admin/schema/sync` once to refresh any old chunks containing a built-in formula. The old catalog stays active until a new version is published. A changed chunk format may require a one-time refresh. Subsequent syncs reuse matching chunk hashes and submit changed chunks in batches of up to 32. New versions prevent old templates from being reused automatically. Current catalog flags still filter non-queryable and sensitive fields on reads. Manual flags are version-specific and are insufficient for production access control.
 
 Open the [chat UI](http://localhost:8080/index.html), [Swagger UI](http://localhost:8080/swagger-ui.html) or [OpenAPI specification](http://localhost:8080/v3/api-docs). API paths below use the `/api/v1` prefix.
+
+### Business rules for each question
+
+**Upgrading an existing demo** — Rerun step 2 before starting the updated application. To upgrade only the knowledge database, install the following files once. Omit the second file for a custom deployment. Fresh demo setups already include both. Restart and sync once after the vocabulary changes in this release.
+
+```sh
+psql -X -h localhost -U "${NL2SQL_DB_USER:-postgres}" -d nl2ql -v ON_ERROR_STOP=1 \
+  --single-transaction -f db/business-rules.sql -f db/demo-rules.sql
+```
+
+The [rule catalog](db/business-rules.sql) holds short, administrator-reviewed definitions. The [demo data](db/demo-rules.sql) covers HR, academic, sales and library. The system prompt keeps the shared SQL grammar, safety checks and response format. All three generation profiles receive matching definitions as `businessRules` in their input. A rule cannot add tables, permit a calculation or override validation. Keep secrets out of definitions. Use database permissions and validation for mandatory controls.
+
+1. The existing verified aliases and vector search select the question's tables. With no alias match, the nearest retrieved table is the starting point. A rule needs at least one of these tables in `applies_to`. Tables added just to follow foreign keys cannot trigger their own defaults.
+2. The indexed lookup filters approved rules to those whose `required_columns` are all present in the permitted context, including related tables. List every referenced column as `schema.table.column`. Rules with an empty `phrases` array are table defaults. Otherwise at least one phrase must match as whole words, ignoring case. Use space-separated words and list synonyms explicitly. A standalone `%` matches `80%`. This step uses no extra model calls.
+3. Higher `priority` wins. Ties favor phrase matches, then sort by `rule_key`. The first `nl2sql.retrieval.max-rules` matches (default 6, each definition up to 512 characters) share the existing `max-context-chars` budget with the question, schema and examples. Lower-ranked matches beyond the cap are omitted. Duplicate definitions appear once. No matches means no rules field. Check `diagnostics.selectedRuleKeys` on a generated answer. Retries reuse the same selection.
+
+For example, after syncing a new `billing.invoices` table, a knowledge database administrator can register a definition and approve it after review.
+
+```sql
+INSERT INTO business_rule (rule_key, applies_to, required_columns, phrases, definition, priority)
+VALUES ('billing.settled', ARRAY['billing.invoices'], ARRAY['billing.invoices.status'],
+        ARRAY['settled', 'paid in full'], 'Settled invoices have status PAID.', 50);
+
+UPDATE business_rule SET is_approved = true WHERE rule_key = 'billing.settled';
+```
+
+Approved changes take effect on commit without a restart, schema sync or embedding refresh. Set `is_approved = false` to withdraw a rule. Changes involving approved rules advance the **global policy version**, so previously approved SQL templates and examples in every domain need fresh approval. Draft-only edits leave the version unchanged. Review rules after renaming fields. Missing required columns automatically exclude the rule.
+
+For numeric units, specify one table, one required column, single-word unit names in `phrases` and a positive `multiplier`. The engine adds the factor to the definition and uses it when rebinding a simple numeric comparison on that column. Unknown or conflicting factors prevent that conversion during reuse.
 
 ### Local configuration
 
@@ -342,7 +371,7 @@ On a cache miss the engine allows one generation and up to three corrections acr
 
 ### Stored values and aggregate filters
 
-The engine can filter stored numeric fields, including stored percentages. It no longer supplies custom formulas or prebuilt employee SQL. The existing business rules in the structured prompt still reference these optional inputs. Requests that require a derived percentage may lead to clarification or rejection. Ask for the underlying fields to calculate it separately.
+The engine can filter stored numeric fields, including stored percentages. It no longer supplies custom formulas or prebuilt employee SQL. The demo percentage rule asks for clarification when a derived percentage is requested. The validator continues to reject unsupported formulas. Ask for the underlying fields to calculate it separately.
 
 For example, to find students whose average marks exceed a cutoff, use a grouped average.
 

@@ -20,7 +20,7 @@ trap 'dropdb "$knowledge"' EXIT
 createdb "$business"
 trap 'dropdb "$business"; dropdb "$knowledge"' EXIT
 
-psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$knowledge" -f db/knowledge.sql
+psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$knowledge" -f db/knowledge.sql -f db/demo-rules.sql
 psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$business" \
     -f db/business.sql -f db/add-domains.sql -f src/test/resources/demo-business.sql
 ./mvnw "$@" verify
