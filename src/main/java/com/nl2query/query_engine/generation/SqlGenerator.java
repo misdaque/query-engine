@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.confidence.GenerationConfidence;
 import com.nl2query.query_engine.execution.BusinessRationale;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
@@ -13,7 +14,9 @@ import java.util.Set;
  * correction into a parameterized query for validation.
  */
 public interface SqlGenerator {
-    record Candidate(ParameterizedQuery query, BusinessRationale rationale) {}
+    record Candidate(ParameterizedQuery query, BusinessRationale rationale, GenerationConfidence confidence) {
+        public Candidate(ParameterizedQuery query, BusinessRationale rationale) { this(query, rationale, null); }
+    }
 
     /**
      * Supplies the original question, previously executed SQL, and requested change for a

@@ -50,7 +50,7 @@ class QueryTokenUsageTest {
         var config = new QueryEngineProperties(null, null,
                 new Embedding("vector-only", "local", "", "vector", Duration.ofSeconds(1), "v1", 2, false, "", ""),
                 new Generation("sql-only", "local", "", "sql", Duration.ofSeconds(1), Profile.STRUCTURED_JSON, null, 500),
-                null, null, null, new Semantic(true, true, 3, 0.9, 0.8), null);
+                null, null, null, new Semantic(true, true, 3, 0.9, 0.8), null, new QueryEngineProperties.Confidence(QueryEngineProperties.ConfidenceMode.OFF));
         EmbeddingFactory embeddingFactory = new EmbeddingFactory() {
             public String providerId() { return "VECTOR_ONLY"; }
             public EmbeddingClient create(Embedding config) { return vectors; }
@@ -152,7 +152,7 @@ class QueryTokenUsageTest {
         assertThat(usage.calls()).extracting(Call::provider).containsExactly("VECTOR_ONLY", "SQL_ONLY", "SQL_ONLY");
         assertThat(usage.calls()).extracting(c -> c.usage().totalTokens()).containsExactly(7L, 104L, 133L);
         var snapshot = ArgumentCaptor.forClass(QueryDiagnostics.class);
-        verify(history).success(any(), any(), any(), any(), any(), any(), any(), any(), snapshot.capture(),
+        verify(history).success(any(), any(), any(), any(), any(), any(), any(), any(), snapshot.capture(), isNull(),
                 anyInt(), anyLong(), anyLong());
         assertThat(snapshot.getValue().tokenUsage()).isEqualTo(usage);
         var json = new JsonMapper();

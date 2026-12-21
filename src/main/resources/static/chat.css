@@ -117,8 +117,8 @@ footer {font-size:12px; text-align:center; color:var(--quiet); padding:13px 12px
 .explanation ul {padding-left:20px; margin:6px 0 0}
 .explanation li+li {margin-top:4px}
 .answer small,.hint {color:var(--dim); font-weight:400; font-size:12px}
-.answer .usage {margin:0; min-width:0; font-size:12px; font-weight:400}
-.usage[open] {flex-basis:100%}
+.answer :is(.usage,.confidence) {margin:0; min-width:0; font-size:12px; font-weight:400}
+:is(.usage,.confidence)[open] {flex-basis:100%}
 .usage summary:hover,.usage[open] summary {color:var(--ink)}
 .usage .scroll {margin-top:8px}
 .usage table {font-size:13px; color:var(--ink)}
@@ -180,3 +180,6 @@ input[type=checkbox] {accent-color:var(--accent)}
   .usage :is(th,td) {padding:8px 5px}
   .usage td:nth-child(-n+2) {overflow-wrap:anywhere}
 }
+
+.confidence p {margin:8px 0; font-size:13px}
+.confidence td:first-child {white-space:normal; overflow-wrap:anywhere}

@@ -1,5 +1,8 @@
 package com.nl2query.query_engine.chat;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.nl2query.query_engine.confidence.GenerationConfidence;
+import com.nl2query.query_engine.config.QueryEngineProperties.ConfidenceMode;
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.cache.SqlTemplateCache;
 import com.nl2query.query_engine.common.ApiException;
@@ -92,7 +95,8 @@ public class ChatOrchestrator {
             Double similarityScore,
             long latencyMs,
             Map<String, Object> diagnostics,
-            QueryExplanation explanation) {}
+            QueryExplanation explanation,
+            @JsonInclude(JsonInclude.Include.NON_NULL) GenerationConfidence.Report confidence) {}
 
     // Processes a session question with an optional parent execution.
     public Response ask(String user, UUID session, String text, UUID parent, boolean readSemanticCache) {
@@ -348,6 +352,9 @@ public class ChatOrchestrator {
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
         var snapshot = trace.snapshot(false);
         diagnostics.put("tokenUsage", snapshot.tokenUsage());
+        var measurement = confidence(executed, hit != null);
+        var audit = measurement == null ? null : measurement.audit(settings.generation().profile().name());
+        var report = settings.confidence().mode() == ConfidenceMode.DISPLAY ? measurement.report(audit.status()) : null;
         history.success(
                 id,
                 parent,
@@ -358,6 +365,7 @@ public class ChatOrchestrator {
                 query,
                 executed.explanation(),
                 snapshot,
+                audit,
                 result.rows().size(),
                 (long) diagnostics.get("executionMs"),
                 elapsed(start));
@@ -376,7 +384,8 @@ public class ChatOrchestrator {
                 search.similarity(),
                 elapsed(start),
                 diagnostics,
-                executed.explanation());
+                executed.explanation(),
+                report);
     }
 
     // Logs validated SQL with parameter names and numeric values masked.
@@ -389,7 +398,16 @@ public class ChatOrchestrator {
         }
     }
 
-    private record Executed(ParameterizedQuery query, QueryExecutor.Result result, QueryExplanation explanation) {}
+    private record Executed(ParameterizedQuery query, QueryExecutor.Result result, QueryExplanation explanation,
+                            GenerationConfidence confidence) {}
+
+    private GenerationConfidence confidence(Executed executed, boolean cacheHit) {
+        if (settings.confidence().mode() == ConfidenceMode.OFF) return null;
+        var measurement = executed.confidence();
+        if (measurement == null)
+            measurement = GenerationConfidence.unavailable(cacheHit ? "CACHE_HIT" : "UNSUPPORTED_CONFIGURATION");
+        return measurement;
+    }
 
     // One shared budget covers malformed output, validation and correctable PostgreSQL errors.
     private Executed generateAndExecute(
@@ -435,7 +453,7 @@ public class ChatOrchestrator {
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
         var rationale = requestRationale(question, candidate, query, diagnostics, trace);
         var explanation = explainResult(validated, rationale, result, diagnostics);
-        return new Executed(query, result, explanation);
+        return new Executed(query, result, explanation, candidate.confidence());
     }
 
     // Requests a business rationale and records when the provider is unavailable.

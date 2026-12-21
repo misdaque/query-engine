@@ -115,6 +115,12 @@ class OpenAiCompatibleClientTest {
             assertThat(embedding.path("dimensions").asInt()).isEqualTo(2);
             assertThat(embedding.has("temperature")).isFalse();
             var generation = json.readTree(requests.remove());
+            assertThat(generation.has("logprobs")).isFalse();
+            var observed = TestProviders.openAi(json).create(settings(url).generation()).observe("rules", "question");
+            var output = observed.decode().get();
+            assertThat(output.content()).isEqualTo("{}");
+            assertThat(output.confidence().reason()).isEqualTo("LOGPROBS_NOT_RETURNED");
+            assertThat(json.readTree(requests.remove()).get("logprobs").asBoolean()).isTrue();
             assertThat(generation.get("temperature").isNumber()).isTrue();
             assertThat(generation.get("temperature").asDouble()).isZero();
             var messages = generation.path("messages");
@@ -175,6 +181,6 @@ class OpenAiCompatibleClientTest {
                 new QueryEngineProperties.Generation(QueryEngineProperties.Protocol.OPENAI_COMPATIBLE,
                         base, "test-only", "mock-chat", Duration.ofSeconds(3),
                         QueryEngineProperties.Profile.STRUCTURED_JSON, temperature, 1500),
-                null, null, null, null, null);
+                null, null, null, null, null, new QueryEngineProperties.Confidence(QueryEngineProperties.ConfidenceMode.OFF));
     }
 }

@@ -11,6 +11,7 @@ import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.cache.SqlTemplateCache;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
+import com.nl2query.query_engine.confidence.GenerationConfidence;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.*;
 import com.nl2query.query_engine.model.*;
@@ -32,7 +33,7 @@ import java.util.*;
 /** Exercises the retry boundary with a real model response parser and SQL validator. */
 class SqlGenerationRetryTest {
     private static final String QUESTION = "List all students";
-    private final SqlGenerationProvider provider = mock(SqlGenerationProvider.class);
+    private final SqlGenerationProvider provider = mock(SqlGenerationProvider.class, CALLS_REAL_METHODS);
     private final QueryExecutor executor = mock(QueryExecutor.class);
     private final QueryAuditService history = mock(QueryAuditService.class);
     private final QueryEngineProperties settings = mock(QueryEngineProperties.class);
@@ -53,6 +54,7 @@ class SqlGenerationRetryTest {
                 Map.of("academic.student", Map.of("student_name", "varchar")), List.of(), Map.of());
         when(catalog.version()).thenReturn(version);
         when(catalog.access(version)).thenReturn(access);
+        when(settings.confidence()).thenReturn(new QueryEngineProperties.Confidence(QueryEngineProperties.ConfidenceMode.OFF));
         when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var embeddings = mock(EmbeddingService.class);
         when(embeddings.lookup(eq(QUESTION), any())).thenReturn(new EmbeddingService.QuestionEmbedding("vector", false));
@@ -146,7 +148,20 @@ class SqlGenerationRetryTest {
         when(provider.generate(anyString(), eq(QUESTION), any())).thenReturn(
                 raw.replace("student_name", "missing").replace("Student names", "Rejected names"), raw);
         when(executor.execute(any())).thenReturn(new QueryExecutor.Result(List.of("student_name"), List.of(), false));
+        when(settings.confidence()).thenReturn(new QueryEngineProperties.Confidence(QueryEngineProperties.ConfidenceMode.OBSERVE));
+        when(providerSettings.profile()).thenReturn(QueryEngineProperties.Profile.STRUCTURED_JSON);
+        doAnswer(inv -> {
+            String content = provider.generate(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+            double probability = content.contains("missing") ? 0.10 : 0.90;
+            var field = new GenerationConfidence.Field(probability, 1, 1, 1, Math.log(probability), probability, probability);
+            return new GenerationOutput(content, new GenerationConfidence("TEST", field, Map.of(), null));
+        }).when(provider).generateOutput(anyString(), anyString(), any());
         var response = chat.askAsGuest(QUESTION, true);
+        assertThat(response.confidence()).isNull();
+        var audit = ArgumentCaptor.forClass(GenerationConfidence.Audit.class);
+        verify(history).success(any(), any(), any(), any(), any(), any(), any(), any(), any(), audit.capture(),
+                anyInt(), anyLong(), anyLong());
+        assertThat(audit.getValue().sql().score()).isEqualTo(0.90);
         assertThat(response.explanation().rationale()).isEqualTo("Student names identify each person on the list.");
         verify(provider, times(2)).generate(anyString(), eq(QUESTION), any());
         verify(executor).execute(any());

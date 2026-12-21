@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.audit;
 
+import com.nl2query.query_engine.confidence.GenerationConfidence;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.common.QueryDiagnostics;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
@@ -151,12 +152,14 @@ public class QueryAuditService {
             ParameterizedQuery query,
             QueryExplanation explanation,
             QueryDiagnostics diagnostics,
+            GenerationConfidence.Audit confidence,
             int rows,
             long executionMs,
             long totalMs) {
         var metadata = new LinkedHashMap<String, Object>();
         metadata.put("signature", reuseSignature(parent));
         metadata.put("diagnostics", diagnostics);
+        if (confidence != null) metadata.put("generationConfidence", confidence);
         metadata.put("types", query.types());
         if (explanation != null) metadata.put("explanation", explanation);
         int updates =

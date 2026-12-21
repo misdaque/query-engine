@@ -26,8 +26,10 @@ public class LlmSqlGenerator implements SqlGenerator {
     public Candidate generate(String question, Context context,
             SqlGenerator.Correction correction, Set<Reason> feedback, TokenUsageRecorder usage) {
         var prompt = strategy.prompt(question, context, correction, feedback);
-        String response = provider.generate(prompt.instructions(), prompt.input() + prompt.prefix(), usage);
+        var output = provider.generateOutput(prompt.instructions(), prompt.input() + prompt.prefix(), usage);
+        String response = output.content();
         if (response == null || response.isBlank()) throw SqlCandidateException.emptyResponse();
-        return strategy.parse(prompt.complete(response), context);
+        var candidate = strategy.parse(prompt.complete(response), context);
+        return new Candidate(candidate.query(), candidate.rationale(), output.confidence());
     }
 }

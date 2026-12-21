@@ -33,6 +33,7 @@ class GuestQueryTest {
         var catalog = mock(SchemaCatalogRepository.class);
         var embeddings = mock(EmbeddingService.class);
         var settings = mock(QueryEngineProperties.class);
+        when(settings.confidence()).thenReturn(new QueryEngineProperties.Confidence(QueryEngineProperties.ConfidenceMode.OFF));
         when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var cache = mock(SqlTemplateCache.class);
         var executor = mock(QueryExecutor.class);
@@ -79,6 +80,7 @@ class GuestQueryTest {
                                 .contentType("application/json")
                                 .content("{\"question\":\"Count employees\"}"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.confidence").doesNotExist())
                 .andExpect(jsonPath("$.rows[0][0]").value(6))
                 .andExpect(jsonPath("$.diagnostics.tokenUsage.totalTokens").value(0))
                 .andExpect(jsonPath("$.diagnostics.tokenUsage.calls").isEmpty())

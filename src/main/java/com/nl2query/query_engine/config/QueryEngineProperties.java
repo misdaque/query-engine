@@ -24,7 +24,20 @@ public record QueryEngineProperties(
         Execution execution,
         Retrieval retrieval,
         Semantic semanticCache,
-        Session session) {
+        Session session,
+        @DefaultValue Confidence confidence) {
+    public enum ConfidenceMode { OFF, OBSERVE, DISPLAY }
+
+    public record Confidence(@DefaultValue("OFF") ConfidenceMode mode) {
+        public boolean observes(Generation config) {
+            return mode != ConfidenceMode.OFF && config.profile() == Profile.STRUCTURED_JSON
+                    && Protocol.OPENAI_COMPATIBLE.equals(config.provider())
+                    && List.of("http://localhost:11434/v1", "http://127.0.0.1:11434/v1").contains(config.url())
+                    && "qwen2.5-coder:14b".equals(config.model())
+                    && Double.valueOf(0).equals(config.temperature());
+        }
+    }
+
     /**
      * Configures the connection details and pool size for one PostgreSQL database.
      */

@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.model;
 
+import com.nl2query.query_engine.confidence.StructuredConfidenceScorer;
 import com.nl2query.query_engine.config.QueryEngineProperties.*;
 import com.nl2query.query_engine.model.ModelProviderRegistry.*;
 
@@ -8,7 +9,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 @Component
-record OpenAiCompatibleFactory(JsonMapper json) implements EmbeddingFactory, GenerationFactory {
+record OpenAiCompatibleFactory(JsonMapper json, StructuredConfidenceScorer scorer) implements EmbeddingFactory, GenerationFactory {
     // Identifies this factory as an OpenAI-compatible provider.
     public String providerId() {
         return Protocol.OPENAI_COMPATIBLE;
@@ -29,6 +30,14 @@ record OpenAiCompatibleFactory(JsonMapper json) implements EmbeddingFactory, Gen
     // Creates the OpenAI-compatible client for generation requests.
     public GenerationClient create(Generation config) {
         var client = new OpenAiCompatibleClient(config, json);
-        return (instructions, input) -> client.generate(config, instructions, input);
+        return new GenerationClient() {
+            public ModelResponse<String> generate(String instructions, String input) {
+                var response = client.generate(config, instructions, input, null);
+                return new ModelResponse<>(response.usage(), () -> response.decode().get().content());
+            }
+            public ModelResponse<GenerationOutput> observe(String instructions, String input) {
+                return client.generate(config, instructions, input, scorer);
+            }
+        };
     }
 }

@@ -186,7 +186,7 @@ function replyTo(turn) {
 }
 
 // Builds an answer heading with optional details and token usage.
-function heading(title, subtitle, usage) {
+function heading(title, subtitle, usage, confidence) {
   const node = el('div', null, 'answer');
   const logo = el('img');
   logo.src = 'mark.svg';
@@ -194,7 +194,33 @@ function heading(title, subtitle, usage) {
   node.append(logo, title);
   if (subtitle) node.append(el('small', subtitle));
   if (usage) node.append(usageView(usage));
+  if (confidence) node.append(confidenceView(confidence));
   return node;
+}
+
+function confidenceView(report) {
+  const details = el('details', null, 'confidence');
+  const format = score => Number.isFinite(score) ? score.toFixed(3) : 'Unavailable';
+  const cached = report.status === 'NOT_APPLICABLE';
+  const partial = report.status === 'PARTIAL';
+  const label = cached ? 'Cached SQL' : format(report.sql?.score);
+  details.append(el('summary', 'SQL generation confidence · ' + label + (partial ? ' · Partial' : '')));
+  if (cached) {
+    details.append(el('p', 'This answer reused a saved query. No SQL was generated for this request.'));
+    return details;
+  }
+  if (report.status === 'UNAVAILABLE') {
+    details.append(el('p', 'A generation score could not be measured for this query.'));
+    return details;
+  }
+  details.append(el('p', 'Scores range from 0 to 1 and describe how likely the generated tokens were. Even a high score can accompany incorrect SQL.'));
+  const row = (label, field) => [label, format(field?.score), field?.tokenCount ?? '—',
+    field ? field.scoredBytes + ' / ' + field.totalBytes : '—'];
+  const rows = [row('SQL', report.sql)];
+  for (const [name, field] of Object.entries(report.parameters || {})) rows.push(row('Parameter · ' + name, field));
+  details.append(dataTable({columns: ['Field', 'Score', 'Tokens', 'Bytes scored'], rows}));
+  if (partial) details.append(el('p', 'Some fields have missing or incomplete token measurements.'));
+  return details;
 }
 
 // Renders expandable token usage for an answer.
@@ -368,7 +394,7 @@ function renderTurnResult(node, actions, turn) {
     SEMANTIC_CACHE:'Semantic cache', EXACT_CACHE:'Exact cache'};
   const count = r.rowCount + (r.rowCount === 1 ? ' row' : ' rows') + (r.truncated ? ' · Truncated' : '');
   const time = r.latencyMs < 1000 ? r.latencyMs + ' ms' : (r.latencyMs / 1000).toFixed(2) + ' s';
-  node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time, r.diagnostics?.tokenUsage));
+  node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time, r.diagnostics?.tokenUsage, r.confidence));
   if (r.explanation) node.append(explanationView(r.explanation));
   node.append(r.rowCount ? dataTable(r) : el('p', 'No matching rows. Try changing the filters.'));
   if (turn.parent?.result?.sql === r.sql && JSON.stringify(turn.parent.result.parameters) === JSON.stringify(r.parameters)) {

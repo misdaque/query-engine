@@ -40,6 +40,7 @@ import java.util.*;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
             "nl2sql.execution.max-rows=2",
+            "nl2sql.confidence.mode=DISPLAY",
             "nl2sql.provider.embedding=test-vector",
             "nl2sql.provider.model=test-sql",
             "nl2sql.session.max-messages=6",
@@ -50,6 +51,7 @@ import java.util.*;
 class DemoIntegrationTest {
     @MockitoBean EmbeddingProvider embeddingProvider;
     @MockitoBean SqlGenerationProvider provider;
+    @Autowired com.nl2query.query_engine.confidence.StructuredConfidenceScorer scorer;
     @Autowired JsonMapper json;
     @Autowired com.nl2query.query_engine.config.QueryEngineProperties settings;
     @Autowired SqlTemplateCache semantic;
@@ -131,6 +133,13 @@ class DemoIntegrationTest {
                                             })
                                     .toList();
                         });
+        when(provider.generateOutput(anyString(), anyString(), any())).thenAnswer(inv -> {
+            String content = provider.generate(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+            var entries = json.createArrayNode();
+            for (byte b : content.getBytes(StandardCharsets.UTF_8))
+                entries.addObject().put("logprob", -0.25).putArray("bytes").add(Byte.toUnsignedInt(b));
+            return new GenerationOutput(content, scorer.score(content, entries, 1500));
+        });
         when(provider.generate(anyString(), anyString(), any()))
                 .thenAnswer(
                         inv -> {
@@ -274,6 +283,17 @@ class DemoIntegrationTest {
         assertThat(saved.get("explanation")).isEqualTo(first.get("explanation"));
         assertThat(first.at("/diagnostics/tokenUsage/totalTokens").asInt()).isEqualTo(119);
         assertThat(saved.at("/diagnostics/tokenUsage")).isEqualTo(first.at("/diagnostics/tokenUsage"));
+        String confidenceSql = "select query_signature->'generationConfidence' from query_history where query_id=?";
+        var observed = json.readTree(db.queryForObject(confidenceSql, String.class,
+                UUID.fromString(first.get("queryId").asString())));
+        assertThat(observed.path("status").asString()).isEqualTo("AVAILABLE");
+        assertThat(observed.path("completeBindings").asInt()).isOne();
+        assertThat(observed.path("weakestCompleteBinding").asDouble()).isCloseTo(Math.exp(-0.25), within(1e-12));
+        assertThat(first.at("/confidence/status").asString()).isEqualTo("AVAILABLE");
+        assertThat(first.at("/confidence/sql/score").asDouble()).isCloseTo(Math.exp(-0.25), within(1e-12));
+        assertThat(first.at("/confidence/parameters/salary/score").asDouble()).isCloseTo(Math.exp(-0.25), within(1e-12));
+        assertThat(first.toString()).doesNotContain("generationConfidence", "weakestCompleteBinding");
+        assertThat(saved.toString()).doesNotContain("generationConfidence", "weakestCompleteBinding");
         var feedback = rate(first, 5);
         assertThat(feedback.toString()).contains("INDEXED", "ACTIVE");
         assertThat(rate(first, 5)).isEqualTo(feedback);
@@ -290,6 +310,12 @@ class DemoIntegrationTest {
                 Map.of("question", original, "readSemanticCache", true), 200);
         // An indexed five-star approval is shared across session and guest users.
         assertThat(enabled.get("source").asString()).isEqualTo("EXACT_CACHE");
+        var cached = json.readTree(db.queryForObject(confidenceSql, String.class,
+                UUID.fromString(enabled.get("queryId").asString())));
+        assertThat(cached.path("status").asString()).isEqualTo("NOT_APPLICABLE");
+        assertThat(cached.path("sql").isNull()).isTrue();
+        assertThat(enabled.at("/confidence/status").asString()).isEqualTo("NOT_APPLICABLE");
+        assertThat(enabled.at("/confidence/sql").isNull()).isTrue();
         var exactReplay = ask(original, 200);
         assertThat(exactReplay.get("source").asString()).isEqualTo("EXACT_CACHE");
         assertThat(exactReplay.at("/diagnostics/tokenUsage/embeddingCache").asString()).isEqualTo("SKIPPED");
