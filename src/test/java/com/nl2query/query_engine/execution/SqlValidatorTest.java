@@ -50,9 +50,24 @@ class SqlValidatorTest {
                     Map.of("hr.employee123", "employee_id", "academic.student", "student_id",
                             "academic.department", "department_id"));
 
+    @Test
+    void acceptsFullyQualifiedStudentMarksWithTypedCutoff() {
+        var sql = """
+                SELECT academic.student.student_id, academic.student.student_name, academic.marks.marks_obtained
+                FROM academic.student INNER JOIN academic.marks
+                ON academic.student.student_id = academic.marks.student_id
+                WHERE academic.marks.marks_obtained > :threshold
+                """;
+        var query = new ParameterizedQuery(sql, Map.of("threshold", 80), Map.of("threshold", "NUMERIC"));
+        assertThat(validator.validate(query, access).query()).isEqualTo(query);
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {
+                "SELECT other.student.student_id FROM academic.student",
+                "SELECT academic.student.student_id FROM academic.student AS student",
+                "SELECT academic.s.student_id FROM academic.student AS s",
                 "DELETE FROM hr.employee123",
                 "SELECT employee_id FROM hr.employee123; DROP TABLE hr.employee123",
                 "SELECT pg_sleep(10) FROM hr.employee123",

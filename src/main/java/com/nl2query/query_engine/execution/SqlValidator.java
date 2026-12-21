@@ -133,6 +133,7 @@ public class SqlValidator {
         final ParameterizedQuery query;
         final Set<String> referencedTables = new HashSet<>();
         final Map<String, String> tables = new HashMap<>();
+        final Set<String> aliases = new HashSet<>();
         final Map<Column, String> resolved = new IdentityHashMap<>();
         final Set<String> slots = new HashSet<>(), labels = new HashSet<>();
 
@@ -167,6 +168,7 @@ public class SqlValidator {
             if (!access.columns().containsKey(full)
                     || tables.containsValue(full)
                     || tables.put(key, full) != null) throw new SqlCandidateException(Reason.TABLE);
+            if (t.getAlias() != null) aliases.add(key);
             referencedTables.add(full);
             return full + alias(t.getAlias());
         }
@@ -191,16 +193,15 @@ public class SqlValidator {
             String table = matches.getFirst().getValue();
             resolved.put(col, table + "." + name);
             String original = prefix == null ? name : prefix + "." + name;
-            if (literals != null && prefix != null) {
-                // Completion models often emit schema.table.column. Verify the whole
-                // qualifier before shortening it for the existing template grammar.
-                if (col.getTable().getSchemaName() != null) {
-                    if (!table.equals(col.getTable().getFullyQualifiedName()))
-                        throw new SqlCandidateException(Reason.FIELD);
-                    original = table + "." + name;
-                }
-                literals.qualify(col, simpleProjection ? null : prefix);
+            // Preserve a verified schema qualifier when reconstructing the submitted SQL.
+            // PostgreSQL hides the original table name when an alias is declared.
+            if (prefix != null && col.getTable().getSchemaName() != null) {
+                if (aliases.contains(prefix) || !table.equals(col.getTable().getFullyQualifiedName()))
+                    throw new SqlCandidateException(Reason.FIELD);
+                original = table + "." + name;
             }
+            if (literals != null && prefix != null)
+                literals.qualify(col, simpleProjection ? null : prefix);
             return new Field(original, table, name);
         }
 
