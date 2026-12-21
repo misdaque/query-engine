@@ -52,15 +52,19 @@ public final class StructuredResponseParser {
 
     // Validates a structured model response and returns its SQL candidate.
     public static Candidate parseCandidate(String raw) {
+        String sql = null;
         try {
             var node = MAPPER.readTree(raw);
+            if (node.path("sql").isString()) sql = node.get("sql").asString();
             String status = checkResponseShape(node);
             if (!status.equals("SUCCESS")) throw responseProblem(node, status);
             return readCandidate(node);
+        } catch (SqlCandidateException failure) {
+            throw failure.withGeneratedSql(sql);
         } catch (ApiException p) {
             throw p;
         } catch (RuntimeException e) {
-            throw invalid();
+            throw invalid().withGeneratedSql(sql);
         }
     }
 
@@ -105,7 +109,7 @@ public final class StructuredResponseParser {
         }
         try {
             return new Candidate(new ParameterizedQuery(node.get("sql").asString(), values, types),
-                    rationale(node.path("rationale")));
+                    rationale(node.path("rationale")), node.get("sql").asString());
         } catch (ApiException invalidBinding) {
             throw new SqlCandidateException(Reason.BINDING, invalidBinding);
         }

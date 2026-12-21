@@ -51,6 +51,17 @@ class SqlValidatorTest {
                             "academic.department", "department_id"));
 
     @Test
+    void preservesExistingBindingWhenInlineFilterUsesItsName() {
+        var mixed = new ParameterizedQuery(
+                "SELECT student_name FROM academic.student WHERE student_name = 'Ada' AND student_id = :student_name",
+                Map.of("student_name", 42), Map.of("student_name", "INTEGER"));
+        var normalized = validator.parameterize(mixed, access);
+        assertThat(normalized.values()).isEqualTo(Map.of("student_name", 42, "p2", "Ada"));
+        assertThat(normalized.sql()).contains("student_name = :p2", "student_id = :student_name");
+        validator.validate(normalized, access);
+    }
+
+    @Test
     void acceptsFullyQualifiedStudentMarksWithTypedCutoff() {
         var sql = """
                 SELECT academic.student.student_id, academic.student.student_name, academic.marks.marks_obtained

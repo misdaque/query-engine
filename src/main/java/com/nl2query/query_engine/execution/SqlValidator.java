@@ -80,11 +80,20 @@ public class SqlValidator {
      */
     public ParameterizedQuery parameterize(String raw, Access access) {
         try {
-            var original = new ParameterizedQuery(raw, Map.of(), Map.of());
+            return parameterize(new ParameterizedQuery(raw, Map.of(), Map.of()), access);
+        } catch (SqlCandidateException e) {
+            throw e;
+        } catch (ApiException e) {
+            throw new SqlCandidateException(Reason.BINDING);
+        }
+    }
+
+    public ParameterizedQuery parameterize(ParameterizedQuery original, Access access) {
+        try {
             String sql = original.sql();
             checkRawSyntax(sql);
             var select = parseSelect(sql);
-            var bindings = new LiteralBindings();
+            var bindings = new LiteralBindings(original);
             new Check(access, original, bindings).verify(select);
             return bindings.query(select);
         } catch (SqlCandidateException e) {
@@ -261,7 +270,7 @@ public class SqlValidator {
         // Validates or binds the right-hand value of a comparison.
         String comparisonValue(BinaryExpression comparison, String type, String name) {
             var value = comparison.getRightExpression();
-            if (literals == null) return parameter(value, type);
+            if (literals == null || value instanceof JdbcNamedParameter) return parameter(value, type);
             comparison.setRightExpression(literals.bind(value, type, name));
             // Reconstruct the input for the grammar comparison, never for JDBC.
             return value.toString();
@@ -449,7 +458,7 @@ public class SqlValidator {
         // Validates the limit and binds a raw literal when parameterizing model output.
         private String limitValue(Limit clause) {
             var limit = clause.getRowCount();
-            if (literals != null) {
+            if (literals != null && !(limit instanceof JdbcNamedParameter)) {
                 if (!(limit instanceof LongValue)) throw new SqlCandidateException(Reason.BINDING);
                 clause.setRowCount(literals.bind(limit, "INTEGER", "limit"));
             }

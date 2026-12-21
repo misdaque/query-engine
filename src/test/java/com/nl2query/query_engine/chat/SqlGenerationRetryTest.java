@@ -50,7 +50,10 @@ class SqlGenerationRetryTest {
         var catalog = mock(SchemaCatalogRepository.class);
         var version = new SchemaCatalogRepository.Version(1, 1, "test");
         var access = new SchemaCatalogRepository.Access(version,
-                Map.of("academic.student", Map.of("student_name", "varchar")), List.of(), Map.of());
+                Map.of("academic.student", Map.of("student_name", "varchar", "student_id", "int4", "department_id", "int4"),
+                        "academic.department", Map.of("department_id", "int4", "department_name", "varchar")),
+                List.of(new com.nl2query.query_engine.schema.SchemaLink(
+                        "academic.student", "academic.department", "department_id", "department_id")), Map.of());
         when(catalog.version()).thenReturn(version);
         when(catalog.access(version)).thenReturn(access);
         when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
@@ -67,7 +70,7 @@ class SqlGenerationRetryTest {
         when(prompts.input(eq(QUESTION), any(), isNull())).thenReturn(QUESTION);
         when(rationales.rationale(anyString(), any(), any(), any())).thenAnswer(call -> call.getArgument(2));
         chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
-                embeddings, cache, retrieval, new LlmSqlGenerator(new StructuredSqlStrategy(prompts), provider),
+                embeddings, cache, retrieval, new LlmSqlGenerator(new StructuredSqlStrategy(prompts, new SqlValidator()), provider),
                 new SqlValidator(), executor, rationales, settings);
     }
 
@@ -153,27 +156,44 @@ class SqlGenerationRetryTest {
     }
 
     @Test
+    void bindsDepartmentNameInsideGeneratedLookupOnFirstAttempt() {
+        when(settings.generation()).thenReturn(mock(QueryEngineProperties.Generation.class));
+        when(provider.generate(anyString(), anyString(), any())).thenReturn("""
+                {"status":"SUCCESS","sql":"SELECT student_id, student_name FROM academic.student WHERE department_id IN (SELECT department_id FROM academic.department WHERE department_name = 'Computer Science')",
+                 "parameters":[],"clarification":null}
+                """);
+        when(executor.execute(any())).thenReturn(new QueryExecutor.Result(
+                List.of("student_id", "student_name"), List.of(), false));
+        chat.askAsGuest(QUESTION, true);
+        verify(provider).generate(anyString(), anyString(), any());
+        verify(executor).execute(any());
+    }
+
+    @Test
     void sharesOneRetryBudgetAndNeverPromotesUntrustedSqlToInstructions() {
         String invalid = """
                 {"status":"SUCCESS","sql":"SELECT student_name FROM academic.student WHERE student_name = 'private-value'",
-                 "parameters":[],"clarification":null}
+                 "parameters":[{"name":"name","type":"VARCHAR","value":"private-value"}],"clarification":null}
                 """;
         when(provider.generate(anyString(), eq(QUESTION), any())).thenReturn("{}", invalid);
         assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.code).isEqualTo("REJECTED");
-                    assertThat(e.diagnostics.validationFailures()).containsExactly("FORMAT", "LITERAL", "LITERAL", "LITERAL");
+                    assertThat(e.diagnostics.validationFailures()).containsExactly("FORMAT", "BINDING", "BINDING", "BINDING");
                     assertThat(e.getMessage()).doesNotContain("private-value", "SQL");
                 });
         var prompts = ArgumentCaptor.forClass(String.class);
         verify(provider, times(4)).generate(prompts.capture(), eq(QUESTION), any());
         assertThat(prompts.getAllValues().getFirst()).isEqualTo("rules");
-        assertThat(prompts.getValue()).contains("Hardcoded string literals", "Preserve the original user intent")
+        assertThat(prompts.getValue()).contains("Supply exactly the referenced names", "Preserve the original user intent")
                 .doesNotContain("private-value");
         verify(history).fail(any(), any(), anyLong());
         assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
-                .allSatisfy(line -> assertThat(line).doesNotContain("private-value", "SELECT", QUESTION))
-                .last().asString().contains("stage=VALIDATION", "reason=LITERAL", "attempts=4");
+                .filteredOn(line -> line.startsWith("Generated query rejected")).hasSize(3)
+                .allSatisfy(line -> assertThat(line).contains("reason=BINDING", "Supply exactly the referenced names",
+                        "sql=SELECT student_name FROM academic.student WHERE student_name = 'private-value'"));
+        assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
+                .last().asString().contains("stage=GENERATION", "reason=BINDING", "attempts=4");
         verifyNoInteractions(executor);
     }
 

@@ -13,7 +13,11 @@ import java.util.Set;
  * correction into a parameterized query for validation.
  */
 public interface SqlGenerator {
-    record Candidate(ParameterizedQuery query, BusinessRationale rationale) {}
+    record Candidate(ParameterizedQuery query, BusinessRationale rationale, String generatedSql) {
+        public Candidate(ParameterizedQuery query, BusinessRationale rationale) {
+            this(query, rationale, query.sql());
+        }
+    }
 
     /**
      * Supplies the original question, previously executed SQL, and requested change for a
