@@ -21,10 +21,12 @@ public interface SqlGenerator {
      */
     public record Correction(String originalQuestion, String previousSql, String correction) {}
 
+    // Generates a SQL candidate without recording token usage.
     default Candidate generate(String question, Context context, Correction correction, Set<Reason> feedback) {
         return generate(question, context, correction, feedback, TokenUsageRecorder.NONE);
     }
 
+    // Generates a SQL candidate from the question, context, and retry feedback.
     Candidate generate(
             String question,
             Context context,

@@ -6,8 +6,10 @@ import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 
 /** Unwrap one complete SQL code block, never extract a query from mixed prose or multiple blocks. */
 final class RawSqlResponseParser {
+    // Keeps parsing of raw model responses static.
     private RawSqlResponseParser() {}
 
+    // Extracts a raw SQL statement or reports a rejection or clarification.
     static String statement(String response) {
         if (response == null || response.isBlank() || response.length() > 4040)
             throw new SqlCandidateException(Reason.FORMAT);

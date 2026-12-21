@@ -11,6 +11,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Configuration(proxyBeanMethods = false)
 class GenerationConfiguration {
+    // Selects the SQL generation strategy for the configured profile.
     @Bean
     SqlGenerationStrategy strategy(QueryEngineProperties settings, SqlPromptBuilder prompts,
             SqlValidator validator, JsonMapper json) {
@@ -22,6 +23,7 @@ class GenerationConfiguration {
         };
     }
 
+    // Selects the rationale source for the configured explanation mode.
     @Bean
     RationaleProvider rationaleProvider(QueryEngineProperties settings, ModelConfiguration clients, JsonMapper json) {
         var config = settings.explanation();

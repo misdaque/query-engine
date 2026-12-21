@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
 
 /** A conservative equivalence check. Unrecognized wording stays on the generation path. */
 public final class SemanticQueryMatcher {
+    // Keeps literal matching and rebinding operations static.
     private SemanticQueryMatcher() {}
 
     // Shared by PostgreSQL candidate selection and the exact Java wording check.
@@ -19,6 +20,7 @@ public final class SemanticQueryMatcher {
             "(?<![a-zA-Z0-9_])(?:'[^']+'|\"[^\"]+\"|[0-9]{4}-[0-9]{2}-[0-9]{2}|-?[0-9]+(?:[.][0-9]+)?)(?![a-zA-Z0-9_])";
     private static final Pattern LITERALS = Pattern.compile(LITERAL_PATTERN);
 
+    // Checks whether the question contains a recognized literal.
     public static boolean hasLiteral(String question) {
         return LITERALS.matcher(question).find();
     }
@@ -27,6 +29,7 @@ public final class SemanticQueryMatcher {
             "([a-z_ ]+) (more than|greater than|above|>|less than|below|<|at least|>=|at most|<=|equal to|=)"
                     + " ([0-9]+(?:\\.[0-9]+)?)(?: ([a-z]+))?");
 
+    // Attempts to rebind using literal values without unit conversions.
     public static Optional<ParameterizedQuery> rebind(
             String approved, String incoming, SqlValidator.ValidatedQuery validated) {
         return rebind(approved, incoming, validated, (column, unit) -> Optional.empty());
@@ -34,9 +37,11 @@ public final class SemanticQueryMatcher {
 
     @FunctionalInterface
     public interface UnitLookup {
+        // Returns an approved conversion multiplier for a column and unit.
         Optional<BigDecimal> multiplier(String column, String unit);
     }
 
+    // Attempts to reuse a validated template with bindings from the incoming question.
     public static Optional<ParameterizedQuery> rebind(
             String approved, String incoming, SqlValidator.ValidatedQuery validated, UnitLookup units) {
         var query = validated.query();
@@ -51,6 +56,13 @@ public final class SemanticQueryMatcher {
             return replaceLiterals(approved, incoming, query);
         }
 
+        return rebindNumericFilter(original, current, query, validated, units);
+    }
+
+    // Rebinds a single numeric filter after checking its meaning against the approved SQL.
+    private static Optional<ParameterizedQuery> rebindNumericFilter(
+            String original, String current, ParameterizedQuery query,
+            SqlValidator.ValidatedQuery validated, UnitLookup units) {
         // The single number must account for the entire binding map and be the actual
         // WHERE comparison. Never copy a saved value for another filter, limit or date.
         var having = validated.select.getHaving();
@@ -77,6 +89,7 @@ public final class SemanticQueryMatcher {
                 query.sql(), Map.of(parameter.getName(), amount), query.types()));
     }
 
+    // Aligns incoming literals with the saved bindings when the wording matches.
     private static Optional<ParameterizedQuery> replaceLiterals(String original, String incoming,
             ParameterizedQuery query) {
         var before = LITERALS.matcher(original);
@@ -86,21 +99,7 @@ public final class SemanticQueryMatcher {
         while (before.find()) {
             if (!after.find() || !original.substring(left, before.start()).equals(incoming.substring(right, after.start())))
                 return Optional.empty();
-            String oldLiteral = before.group();
-            String newLiteral = after.group();
-            String matched = null;
-            for (var entry : query.values().entrySet()) {
-                if (!matchesValue(oldLiteral, entry.getValue(), query.types().get(entry.getKey()))) continue;
-                if (matched != null || values.containsKey(entry.getKey())) return Optional.empty();
-                matched = entry.getKey();
-            }
-            if (matched == null) {
-                if (!oldLiteral.equals(newLiteral)) return Optional.empty();
-            } else {
-                var replacement = literalValue(newLiteral, query.types().get(matched));
-                if (replacement == null) return Optional.empty();
-                values.put(matched, replacement);
-            }
+            if (!replaceLiteral(before.group(), after.group(), query, values)) return Optional.empty();
             left = before.end();
             right = after.end();
         }
@@ -113,6 +112,26 @@ public final class SemanticQueryMatcher {
         }
     }
 
+    // Replaces one unambiguous binding or verifies that an unbound literal stayed the same.
+    private static boolean replaceLiteral(String oldLiteral, String newLiteral,
+            ParameterizedQuery query, Map<String, Object> values) {
+        String matched = null;
+        for (var entry : query.values().entrySet()) {
+            if (!matchesValue(oldLiteral, entry.getValue(), query.types().get(entry.getKey()))) continue;
+            if (matched != null || values.containsKey(entry.getKey())) return false;
+            matched = entry.getKey();
+        }
+        if (matched == null) {
+            if (!oldLiteral.equals(newLiteral)) return false;
+        } else {
+            var replacement = literalValue(newLiteral, query.types().get(matched));
+            if (replacement == null) return false;
+            values.put(matched, replacement);
+        }
+        return true;
+    }
+
+    // Checks whether a question literal represents a saved parameter value.
     private static boolean matchesValue(String literal, Object value, String type) {
         var parsed = literalValue(literal, type);
         if (parsed instanceof BigDecimal n && value instanceof Number)
@@ -120,6 +139,7 @@ public final class SemanticQueryMatcher {
         return parsed != null && parsed.toString().equals(value.toString());
     }
 
+    // Parses a numeric, quoted, or date literal for a declared parameter type.
     private static Object literalValue(String literal, String type) {
         if (Set.of("NUMERIC", "INTEGER", "BIGINT").contains(type)) {
             try {
@@ -134,6 +154,7 @@ public final class SemanticQueryMatcher {
         return type.equals("DATE") ? literal : null;
     }
 
+    // Normalizes common question phrasing for the numeric filter comparison.
     private static String normalize(String text) {
         return text.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ")
                 .replaceFirst("[?]$", "")
@@ -141,6 +162,7 @@ public final class SemanticQueryMatcher {
                 .replaceFirst("^how many ", "count ");
     }
 
+    // Maps comparison phrases to their SQL operators.
     private static String operator(String words) {
         return switch (words) {
             case "more than", "greater than", "above" -> ">";
@@ -152,6 +174,7 @@ public final class SemanticQueryMatcher {
         };
     }
 
+    // Reads a numeric filter amount and applies an approved unit conversion.
     private static Optional<BigDecimal> value(java.util.regex.Matcher match, String column, UnitLookup units) {
         var amount = new BigDecimal(match.group(3));
         if (match.group(4) == null) return Optional.of(amount);

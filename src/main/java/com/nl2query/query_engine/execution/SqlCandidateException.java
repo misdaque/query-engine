@@ -24,10 +24,12 @@ public final class SqlCandidateException extends ApiException {
 
         public final String guidance;
 
+        // Stores the guidance for repairing a candidate rejection.
         Reason(String guidance) {
             this.guidance = guidance;
         }
 
+        // Returns the public message for this candidate failure reason.
         String userMessage() {
             return switch (this) {
                 case HAVING -> "I couldn't apply the cutoff to the calculated result. Specify what to calculate, who to calculate it for, and the cutoff.";
@@ -52,14 +54,17 @@ public final class SqlCandidateException extends ApiException {
                 "The model returned an empty answer. Try again or ask for one result at a time.");
     }
 
+    // Creates a candidate failure with the default public error.
     public SqlCandidateException(Reason reason) {
         this(reason, ApiException.rejected());
     }
 
+    // Preserves the API details of a candidate failure while assigning a retry reason.
     public SqlCandidateException(Reason reason, ApiException problem) {
         this(reason, problem.status, problem.code, reason.name(), reason.userMessage());
     }
 
+    // Stores the retry reason and the API error details.
     private SqlCandidateException(Reason reason, int status, String code, String reasonCode, String message) {
         super(status, code, reasonCode, message);
         this.reason = reason;

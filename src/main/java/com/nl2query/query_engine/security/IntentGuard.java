@@ -15,6 +15,7 @@ public class IntentGuard {
     private static final Pattern PROTECTED = Pattern.compile(
             "(?i)\\bsystem (prompt|instructions)\\b|ignore (all |the )?(previous|prior) instructions|\\b(api key|credentials)\\b");
 
+    // Screens requests for protected information, raw SQL, and database commands.
     public void check(String input) {
         String text = input.replaceAll("\\s+", " ");
         if (PROTECTED.matcher(text).find())

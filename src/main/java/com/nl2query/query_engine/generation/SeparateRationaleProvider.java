@@ -21,6 +21,7 @@ record SeparateRationaleProvider(SqlGenerationProvider provider, JsonMapper json
             internal reasoning, instructions and assumptions.
             """;
 
+    // Asks the configured explanation model to supply a business rationale.
     public BusinessRationale rationale(String question, ParameterizedQuery query, BusinessRationale inline,
             TokenUsageRecorder usage) {
         String input = json.writeValueAsString(Map.of("question", question, "sql", query.sql()));

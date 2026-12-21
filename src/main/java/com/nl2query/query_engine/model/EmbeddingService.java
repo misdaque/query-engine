@@ -23,17 +23,20 @@ public class EmbeddingService {
     private final QueryEngineProperties.Embedding config;
     private final EmbeddingProvider provider;
 
+    // Configures the embedding provider and question cache.
     public EmbeddingService(QueryEngineProperties settings, EmbeddingProvider provider) {
         config = settings.embedding();
         this.provider = provider;
     }
 
+    // Returns the vector literal for a question.
     public String question(String question) {
         return lookup(question, TokenUsageRecorder.NONE).vector();
     }
 
     public record QuestionEmbedding(String vector, boolean cacheHit) {}
 
+    // Looks up a question vector and reports whether it came from the cache.
     public QuestionEmbedding lookup(String question, TokenUsageRecorder usage) {
         // Only the caller that runs Caffeine's atomic loader pays for the embedding.
         var loaded = new AtomicBoolean();
@@ -44,10 +47,12 @@ public class EmbeddingService {
         return new QuestionEmbedding(vector, !loaded.get());
     }
 
+    // Embeds a batch of schema documents in input order.
     public List<String> batch(List<String> input) {
         return vectors(input.stream().map(text -> config.documentPrefix() + text).toList(), TokenUsageRecorder.NONE);
     }
 
+    // Calls the provider and converts its vectors to database literals.
     private List<String> vectors(List<String> input, TokenUsageRecorder usage) {
         var vectors = provider.embed(input, usage);
         if (vectors == null || vectors.size() != input.size())
@@ -55,6 +60,7 @@ public class EmbeddingService {
         return vectors.stream().map(this::literal).toList();
     }
 
+    // Validates vector dimensions and formats the vector for PostgreSQL.
     private String literal(float[] vector) {
         if (vector == null || vector.length != config.dimensions())
             throw ApiException.unavailable("Embedding dimension mismatch");

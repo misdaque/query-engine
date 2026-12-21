@@ -24,11 +24,13 @@ public final class QueryExplanationService {
     private static final List<String> SMALL_NUMBERS = List.of(
             "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten");
 
+    // Starts an explanation from the parsed, validated statement.
     private QueryExplanationService(ValidatedQuery validated) {
         this.validated = validated;
         this.select = validated.select;
     }
 
+    // Builds the explanation and includes any result truncation notice.
     public static QueryExplanation explain(ValidatedQuery validated, BusinessRationale rationale, boolean truncated, int rows) {
         var service = new QueryExplanationService(validated);
         service.describe();
@@ -39,12 +41,14 @@ public final class QueryExplanationService {
                         : List.of());
     }
 
+    // Resolves and records the business label for a table.
     private String table(FromItem item) {
         String label = validated.access.label(((Table) item).getFullyQualifiedName());
         subjects.add(label);
         return label;
     }
 
+    // Resolves a column label and adds its table label when joins require it.
     private String field(Expression expression) {
         String key = validated.resolved.get((Column) expression);
         String label = validated.access.label(key).replaceAll("\\bid\\b", "ID");
@@ -55,23 +59,35 @@ public final class QueryExplanationService {
                 ? label : entity + " " + label;
     }
 
+    // Writes explanation steps in the order the reader follows the query.
     private void describe() {
         steps.add("Start with " + table(select.getFromItem()) + " records.");
-        if (select.getJoins() != null) {
-            for (var join : select.getJoins()) {
-                var on = (BinaryExpression) join.getOnExpressions().iterator().next();
-                var a = field(on.getLeftExpression());
-                var b = field(on.getRightExpression());
-                steps.add("Match " + table(join.getFromItem()) + " records by " + a
-                        + (a.equalsIgnoreCase(b) ? "" : " and " + b)
-                        + (join.isLeft() ? ", keeping records without a match at this step." : "."));
-                approaches.add("RELATED");
-                // A later join or condition can remove previously unmatched records.
-                if (join.isLeft() && select.getJoins().size() == 1 && select.getWhere() == null)
-                    approaches.add("KEEP_UNMATCHED");
-            }
-        }
+        if (select.getJoins() != null) describeJoins();
         if (select.getWhere() != null) steps.add("Include records where " + condition(select.getWhere()) + ".");
+        describeGrouping();
+        describeOutputs();
+        if (select.getOrderByElements() != null) describeOrder();
+        if (select.getLimit() != null) describeLimit();
+    }
+
+    // Describes how tables are joined and when unmatched rows survive the join.
+    private void describeJoins() {
+        for (var join : select.getJoins()) {
+            var on = (BinaryExpression) join.getOnExpressions().iterator().next();
+            var a = field(on.getLeftExpression());
+            var b = field(on.getRightExpression());
+            steps.add("Match " + table(join.getFromItem()) + " records by " + a
+                    + (a.equalsIgnoreCase(b) ? "" : " and " + b)
+                    + (join.isLeft() ? ", keeping records without a match at this step." : "."));
+            approaches.add("RELATED");
+            // A later join or condition can remove previously unmatched records.
+            if (join.isLeft() && select.getJoins().size() == 1 && select.getWhere() == null)
+                approaches.add("KEEP_UNMATCHED");
+        }
+    }
+
+    // Describes the grouping fields and any filter on the grouped results.
+    private void describeGrouping() {
         if (select.getGroupBy() != null) {
             approaches.add("GROUP");
             var groups = new StringJoiner(", ");
@@ -80,6 +96,10 @@ public final class QueryExplanationService {
         }
         if (select.getHaving() != null)
             steps.add("Keep only groups where " + condition(select.getHaving()) + ".");
+    }
+
+    // Describes each output and registers aliases for the ordering step.
+    private void describeOutputs() {
         var items = new StringJoiner(", ");
         boolean details = true;
         for (var item : select.getSelectItems()) {
@@ -90,32 +110,37 @@ public final class QueryExplanationService {
         }
         if (details && select.getGroupBy() == null) approaches.add("LIST");
         steps.add("Show " + items + ".");
-        if (select.getOrderByElements() != null) {
-            var order = new StringJoiner(", then ");
-            for (var item : select.getOrderByElements()) {
-                var expr = item.getExpression();
-                String label = outputs.get(expr.toString());
-                if (label == null) label = projection(expr, false);
-                order.add(label + (item.isAsc() ? " (ascending)" : " (descending)"));
-            }
-            steps.add("Sort by " + order + ".");
-            if (select.getLimit() != null) {
-                approaches.add("RANK");
-                approaches.add(select.getOrderByElements().getFirst().isAsc() ? "LOW_FIRST" : "HIGH_FIRST");
-            }
+    }
+
+    // Describes sort direction and records when ordering with a limit implies ranking.
+    private void describeOrder() {
+        var order = new StringJoiner(", then ");
+        for (var item : select.getOrderByElements()) {
+            var expr = item.getExpression();
+            String label = outputs.get(expr.toString());
+            if (label == null) label = projection(expr, false);
+            order.add(label + (item.isAsc() ? " (ascending)" : " (descending)"));
         }
+        steps.add("Sort by " + order + ".");
         if (select.getLimit() != null) {
-            var limitExpression = select.getLimit().getRowCount();
-            String limit = value(limitExpression);
-            if (approaches.contains("HIGH_FIRST")) {
-                int n = ((Number) boundValue(limitExpression)).intValue();
-                verifiedPhrases.add("top " + n);
-                if (n < SMALL_NUMBERS.size()) verifiedPhrases.add("top " + SMALL_NUMBERS.get(n));
-            }
-            steps.add("Return at most " + limit + (limit.equals("1") ? " row." : " rows."));
+            approaches.add("RANK");
+            approaches.add(select.getOrderByElements().getFirst().isAsc() ? "LOW_FIRST" : "HIGH_FIRST");
         }
     }
 
+    // Describes the row limit and records supported top-N phrases for ranked results.
+    private void describeLimit() {
+        var limitExpression = select.getLimit().getRowCount();
+        String limit = value(limitExpression);
+        if (approaches.contains("HIGH_FIRST")) {
+            int n = ((Number) boundValue(limitExpression)).intValue();
+            verifiedPhrases.add("top " + n);
+            if (n < SMALL_NUMBERS.size()) verifiedPhrases.add("top " + SMALL_NUMBERS.get(n));
+        }
+        steps.add("Return at most " + limit + (limit.equals("1") ? " row." : " rows."));
+    }
+
+    // Describes a projected field or supported aggregate.
     private String projection(Expression expr, boolean output) {
         if (expr instanceof Column) return field(expr);
         var fn = (Function) expr;
@@ -137,6 +162,7 @@ public final class QueryExplanationService {
         };
     }
 
+    // Describes a filter, conjunction, or related-record lookup.
     private String condition(Expression expr) {
         if (expr instanceof AndExpression and)
             return condition(and.getLeftExpression()) + " and " + condition(and.getRightExpression());
@@ -160,8 +186,14 @@ public final class QueryExplanationService {
         var left = comparison.getLeftExpression();
         String measure = projection(left, true);
         String bound = value(comparison.getRightExpression());
+        recordThresholdPhrase(comparison, bound);
+        return measure + " " + relation + " " + bound;
+    }
+
+    // Records threshold wording when a single filter identifies the corresponding field.
+    private void recordThresholdPhrase(BinaryExpression comparison, String bound) {
         // With several filters the same number could refer to a different field.
-        if ((expr == select.getWhere() || expr == select.getHaving())
+        if ((comparison == select.getWhere() || comparison == select.getHaving())
                 && boundValue(comparison.getRightExpression()) instanceof Number) {
             switch (comparison.getStringExpression()) {
                 case ">" -> verifiedPhrases.add("above " + bound);
@@ -170,9 +202,9 @@ public final class QueryExplanationService {
                 case "<=" -> verifiedPhrases.add("at most " + bound);
             }
         }
-        return measure + " " + relation + " " + bound;
     }
 
+    // Describes how a subquery selects or matches related records.
     private String lookup(Expression outer, ParenthesedSelect sub, boolean any) {
         var inner = (PlainSelect) sub.getSelect();
         approaches.add("RELATED");
@@ -190,11 +222,13 @@ public final class QueryExplanationService {
                 + table(inner.getFromItem()) + " records where " + condition(inner.getWhere());
     }
 
+    // Reads a value from a literal limit or named binding.
     private Object boundValue(Expression expression) {
         if (expression instanceof LongValue limit) return limit.getValue();
         return validated.query().values().get(((JdbcNamedParameter) expression).getName());
     }
 
+    // Formats a bound value for display.
     private String value(Expression expression) {
         Object value = boundValue(expression);
         if (value instanceof Number number) {

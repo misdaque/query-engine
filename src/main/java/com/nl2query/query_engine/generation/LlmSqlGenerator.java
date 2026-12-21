@@ -16,11 +16,13 @@ public class LlmSqlGenerator implements SqlGenerator {
     private final SqlGenerationStrategy strategy;
     private final SqlGenerationProvider provider;
 
+    // Connects the prompt and parsing strategy to the SQL model provider.
     public LlmSqlGenerator(SqlGenerationStrategy strategy, SqlGenerationProvider provider) {
         this.strategy = strategy;
         this.provider = provider;
     }
 
+    // Builds a prompt, requests generation, and parses the candidate.
     public Candidate generate(String question, Context context,
             SqlGenerator.Correction correction, Set<Reason> feedback, TokenUsageRecorder usage) {
         var prompt = strategy.prompt(question, context, correction, feedback);

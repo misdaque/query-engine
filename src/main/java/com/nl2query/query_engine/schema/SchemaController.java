@@ -25,6 +25,7 @@ public class SchemaController {
     private final StringRedisTemplate redis;
     private final ModelProviderRegistry providers;
 
+    // Wires the schema synchronization and dependency status endpoints.
     public SchemaController(
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate knowledge,
             @Qualifier("businessJdbcTemplate") JdbcTemplate business,
@@ -40,11 +41,13 @@ public class SchemaController {
         this.redis = redis;
     }
 
+    // Runs schema synchronization and returns the publication report.
     @PostMapping("/admin/schema/sync")
     public SchemaSynchronizationService.Report sync() {
         return sync.sync();
     }
 
+    // Reports the active schema, policy, and vector counts.
     @GetMapping("/admin/schema/status")
     public Map<String, Object> status() {
         var result =
@@ -66,39 +69,16 @@ public class SchemaController {
         return result;
     }
 
+    // Reports dependency readiness and the selected model configuration.
     @GetMapping("/diagnostics")
     public Map<String, Object> diagnostics() {
         var result = new LinkedHashMap<String, Object>();
-        try {
-            sync.checkDimensions();
-            result.put("knowledge", status());
-        } catch (com.nl2query.query_engine.common.ApiException problem) {
-            result.put("knowledge", problem.getMessage());
-        } catch (RuntimeException e) {
-            result.put("knowledge", "unavailable or missing active schema");
-        }
-        try {
-            result.put(
-                    "business", business.queryForObject("select current_database()", String.class));
-        } catch (RuntimeException e) {
-            result.put("business", "unavailable");
-        }
-        try {
-            result.put("redis", redis.hasKey("nl2sql:health") != null);
-        } catch (RuntimeException e) {
-            result.put("redis", false);
-        }
+        result.put("knowledge", knowledgeStatus());
+        result.put("business", businessStatus());
+        result.put("redis", redisAvailable());
         result.put("embedding", config.embedding().identity());
         result.put("model", config.generation().model());
-        // Report the model actually responsible for the rationale, including shared calls.
-        if (config.explanation().mode() == QueryEngineProperties.ExplanationMode.INLINE
-                && config.generation().profile().jsonResponse) {
-            result.put("explanationModel", config.generation().model());
-            result.put("explanationProvider", config.generation().provider());
-        } else if (config.explanation().mode() == QueryEngineProperties.ExplanationMode.SEPARATE_MODEL) {
-            result.put("explanationModel", config.explanation().generator().model());
-            result.put("explanationProvider", config.explanation().generator().provider());
-        }
+        addExplanationModel(result);
         result.put("semanticCacheReadsEnabled", config.semanticCache().enabled());
         result.put("embeddingModel", config.embedding().model());
         result.put("embeddingProvider", config.embedding().provider());
@@ -108,5 +88,47 @@ public class SchemaController {
         result.put("providerConfigured", providers.embedding(config.embedding()).configured(config.embedding())
                 && providers.generation(config.generation()).configured(config.generation()));
         return result;
+    }
+
+    // Checks the vector dimensions and reports the catalog status or its failure.
+    private Object knowledgeStatus() {
+        try {
+            sync.checkDimensions();
+            return status();
+        } catch (com.nl2query.query_engine.common.ApiException problem) {
+            return problem.getMessage();
+        } catch (RuntimeException e) {
+            return "unavailable or missing active schema";
+        }
+    }
+
+    // Reports the connected business database name or its unavailable status.
+    private String businessStatus() {
+        try {
+            return business.queryForObject("select current_database()", String.class);
+        } catch (RuntimeException e) {
+            return "unavailable";
+        }
+    }
+
+    // Checks whether Redis accepts commands used by the session store.
+    private boolean redisAvailable() {
+        try {
+            return redis.hasKey("nl2sql:health") != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    // Reports the model supplying rationales for the configured explanation mode.
+    private void addExplanationModel(Map<String, Object> result) {
+        if (config.explanation().mode() == QueryEngineProperties.ExplanationMode.INLINE
+                && config.generation().profile().jsonResponse) {
+            result.put("explanationModel", config.generation().model());
+            result.put("explanationProvider", config.generation().provider());
+        } else if (config.explanation().mode() == QueryEngineProperties.ExplanationMode.SEPARATE_MODEL) {
+            result.put("explanationModel", config.explanation().generator().model());
+            result.put("explanationProvider", config.explanation().generator().provider());
+        }
     }
 }

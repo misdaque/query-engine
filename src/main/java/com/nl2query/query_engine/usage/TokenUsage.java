@@ -4,6 +4,7 @@ package com.nl2query.query_engine.usage;
 public record TokenUsage(Long inputTokens, Long outputTokens, Long totalTokens) {
     public static final TokenUsage UNKNOWN = new TokenUsage(null, null, null);
 
+    // Creates a usage reading from the reported token counts.
     public static TokenUsage reported(Long input, Long output, Long total) {
         if (input != null && input < 0 || output != null && output < 0 || total != null && total < 0)
             return UNKNOWN;

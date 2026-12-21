@@ -14,6 +14,7 @@ import java.util.*;
  * values, normalizes supported types, and prepares typed JDBC bindings for execution.
  */
 public record ParameterizedQuery(String sql, Map<String, Object> values, Map<String, String> types) {
+    // Validates and normalizes SQL and its typed bindings.
     public ParameterizedQuery {
         if (sql == null
                 || sql.isBlank()
@@ -31,6 +32,7 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
         types = Map.copyOf(types);
     }
 
+    // Converts a supplied parameter value to the type declared in the template.
     private static Object convert(Object value, String type) {
         if (value == null || type == null || value.toString().length() > 500)
             throw ApiException.rejected();
@@ -57,6 +59,7 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
         }
     }
 
+    // Builds the typed bindings passed to JDBC.
     MapSqlParameterSource bindings() {
         var source = new MapSqlParameterSource();
         values.forEach(

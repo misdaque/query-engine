@@ -5,6 +5,7 @@ import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.SqlValidator;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
 import com.nl2query.query_engine.schema.SchemaLink;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -27,6 +28,7 @@ public class QueryContextRetriever {
     private final SqlValidator validator;
     private final QueryAuditService history;
 
+    // Configures schema retrieval, example validation, and business rule lookup.
     public QueryContextRetriever(
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
             QueryEngineProperties settings,
@@ -46,10 +48,12 @@ public class QueryContextRetriever {
      */
     public record Context(Access access, List<UUID> chunks, List<Candidate> candidates,
             List<BusinessRules.Rule> rules) {
+        // Creates retrieval context without business rules.
         public Context(Access access, List<UUID> chunks, List<Candidate> candidates) {
             this(access, chunks, candidates, List.of());
         }
 
+        // Returns distinct definitions for the selected business rules.
         public List<String> definitions() {
             return rules.stream().map(BusinessRules.Rule::definition).distinct().toList();
         }
@@ -67,10 +71,29 @@ public class QueryContextRetriever {
      */
     private record Chunk(String table, UUID id, List<String> aliases, String domain) {}
 
+    // Selects a schema scope and retrieves the rules and examples for generation.
     public Context retrieve(String question, String vector, Access access, boolean includeExamples) {
-        var v = access.version();
         String words = " " + question.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]+", " ") + " ";
-        var chunks =
+        var chunks = findChunks(words, vector, access);
+        if (chunks.isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
+        var matches = matchTables(words, chunks);
+        var selected = new HashSet<>(matches);
+        if (selected.isEmpty()) selected.add(chunks.getFirst().table());
+        // Neighbors can supply required fields, but cannot trigger unrelated default rules.
+        var anchors = Set.copyOf(selected);
+        expandNeighbors(selected, access.joins());
+        var scoped = access.restrict(selected);
+        checkConnectedDomains(chunks, matches, scoped);
+        var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
+        var applicable = rules.select(question, anchors, scoped, config.maxRules());
+        var candidates = includeExamples ? findExamples(vector, scoped, access.version()) : List.<Candidate>of();
+        return new Context(scoped, ids, candidates, applicable);
+    }
+
+    // Loads permitted table chunks ranked by verified aliases and vector similarity.
+    private List<Chunk> findChunks(String words, String vector, Access access) {
+        var v = access.version();
+        return
                 db
                         .query(
                                 """
@@ -101,30 +124,33 @@ public class QueryContextRetriever {
                         .stream()
                         .filter(c -> access.columns().containsKey(c.table()))
                         .toList();
-        if (chunks.isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
-        var matches = matchTables(words, chunks);
-        var selected = new HashSet<>(matches);
-        if (selected.isEmpty()) selected.add(chunks.getFirst().table());
-        // Neighbors can supply required fields, but cannot trigger unrelated default rules.
-        var anchors = Set.copyOf(selected);
+    }
+
+    // Expands the selected tables by up to two approved relationship hops.
+    private void expandNeighbors(Set<String> selected, List<SchemaLink> links) {
         // Keep independent domains separate, but allow explicit foreign keys across schemas.
         for (int hop = 0; hop < 2; hop++) {
             var prior = Set.copyOf(selected);
-            for (SchemaLink l : access.joins())
+            for (SchemaLink l : links)
                 if (prior.contains(l.source()) || prior.contains(l.target())) {
                     selected.add(l.source());
                     selected.add(l.target());
                 }
         }
-        var scoped = access.restrict(selected);
+    }
+
+    // Requests clarification when the named domains have no approved connection.
+    private void checkConnectedDomains(List<Chunk> chunks, Set<String> matches, Access scoped) {
         if (chunks.stream().filter(c -> matches.contains(c.table())).map(Chunk::domain).distinct().count() > 1
                 && !connected(matches, scoped.joins()))
             throw new ApiException(
                     422, "CLARIFICATION_REQUIRED", "UNRELATED_DOMAINS",
                     "I couldn't connect these business areas using the available relationships. Which area should I query first?");
-        var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
-        var applicable = rules.select(question, anchors, scoped, config.maxRules());
-        if (!includeExamples) return new Context(scoped, ids, List.of(), applicable);
+    }
+
+    // Retrieves candidate examples compatible with the current schema and embedding model.
+    private List<Candidate> findExamples(String vector, Access scoped,
+            Version v) {
         var candidates =
                 db.queryForList(
                         """
@@ -143,6 +169,11 @@ public class QueryContextRetriever {
                         v.model(),
                         semantic.exampleRetrievalThreshold(),
                         semantic.topK());
+        return validateExamples(candidates, scoped);
+    }
+
+    // Retains examples whose audited SQL is still valid in the selected schema.
+    private List<Candidate> validateExamples(List<Map<String, Object>> candidates, Access scoped) {
         var validatedCandidates = new ArrayList<Candidate>();
         for (var row : candidates) {
             try {
@@ -159,7 +190,7 @@ public class QueryContextRetriever {
             } catch (ApiException rejected) {
             }
         }
-        return new Context(scoped, ids, List.copyOf(validatedCandidates), applicable);
+        return List.copyOf(validatedCandidates);
     }
 
     // Match "staff members" before "members". An independent mention of the shorter
@@ -182,6 +213,7 @@ public class QueryContextRetriever {
         return tables;
     }
 
+    // Checks whether approved relationships connect all named tables.
     private boolean connected(Set<String> matches, List<SchemaLink> links) {
         Set<String> reached = new HashSet<>();
         reached.add(matches.iterator().next());

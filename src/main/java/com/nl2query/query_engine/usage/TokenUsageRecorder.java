@@ -5,5 +5,6 @@ package com.nl2query.query_engine.usage;
 public interface TokenUsageRecorder {
     TokenUsageRecorder NONE = (provider, model, usage) -> {};
 
+    // Records measured usage for a provider and model.
     void record(String provider, String model, TokenUsage usage);
 }

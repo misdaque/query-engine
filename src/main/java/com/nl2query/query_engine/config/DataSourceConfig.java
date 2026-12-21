@@ -18,6 +18,7 @@ import javax.sql.DataSource;
 @Configuration
 @EnableConfigurationProperties(QueryEngineProperties.class)
 public class DataSourceConfig {
+    // Creates a JDBC connection pool with the requested transaction mode.
     private HikariDataSource pool(QueryEngineProperties.Db db, boolean readOnly) {
         var pool = new HikariDataSource();
         pool.setJdbcUrl(db.url());
@@ -32,6 +33,7 @@ public class DataSourceConfig {
         return pool;
     }
 
+    // Creates the writable pool for the knowledge database.
     @Bean
     HikariDataSource knowledgeDataSource(QueryEngineProperties config) {
         if (config.knowledgeDb().url().equals(config.businessDb().url()))
@@ -39,27 +41,32 @@ public class DataSourceConfig {
         return pool(config.knowledgeDb(), false);
     }
 
+    // Creates the read-only pool for the business database.
     @Bean
     HikariDataSource businessDataSource(QueryEngineProperties config) {
         return pool(config.businessDb(), true);
     }
 
+    // Exposes JDBC operations for the knowledge database.
     @Bean
     JdbcTemplate knowledgeJdbcTemplate(@Qualifier("knowledgeDataSource") DataSource db) {
         return new JdbcTemplate(db);
     }
 
+    // Exposes JDBC operations for the business database.
     @Bean
     JdbcTemplate businessJdbcTemplate(@Qualifier("businessDataSource") DataSource db) {
         return new JdbcTemplate(db);
     }
 
+    // Manages transactions for the knowledge database.
     @Bean
     JdbcTransactionManager knowledgeTransactionManager(
             @Qualifier("knowledgeDataSource") DataSource db) {
         return new JdbcTransactionManager(db);
     }
 
+    // Manages read-only transactions for the business database.
     @Bean
     JdbcTransactionManager businessTransactionManager(
             @Qualifier("businessDataSource") DataSource db) {

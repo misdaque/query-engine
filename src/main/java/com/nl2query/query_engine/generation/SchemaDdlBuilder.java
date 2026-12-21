@@ -6,8 +6,10 @@ import java.util.*;
 
 /** Prompt text only. Use the restricted access snapshot, never database-wide DDL. */
 final class SchemaDdlBuilder {
+    // Keeps schema prompt formatting static.
     private SchemaDdlBuilder() {}
 
+    // Formats permitted tables and relationships as DDL for the model.
     static String build(Access access) {
         var ddl = new StringJoiner("\n");
         new TreeMap<>(access.columns()).forEach((table, columns) -> {

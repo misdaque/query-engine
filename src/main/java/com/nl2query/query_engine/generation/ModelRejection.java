@@ -13,10 +13,12 @@ enum ModelRejection {
 
     private final String message;
 
+    // Stores the public message for a recognized model rejection.
     ModelRejection(String message) {
         this.message = message;
     }
 
+    // Converts a model rejection code into the corresponding API error.
     static ApiException rejected(String reason) {
         for (var category : values()) {
             if (category.name().equals(reason)) return category.problem();
@@ -24,6 +26,7 @@ enum ModelRejection {
         return UNSPECIFIED.problem();
     }
 
+    // Creates the API error represented by this rejection.
     private ApiException problem() {
         return new ApiException(422, "REJECTED", "MODEL_" + name(), message);
     }

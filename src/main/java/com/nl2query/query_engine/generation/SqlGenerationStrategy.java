@@ -9,10 +9,12 @@ import java.util.*;
 public interface SqlGenerationStrategy {
     /** A completion model may need a prefix. Parse the prefix and continuation together. */
     record Prompt(String instructions, String input, String prefix) {
+        // Creates a prompt without a forced continuation prefix.
         public Prompt(String instructions, String input) {
             this(instructions, input, "");
         }
 
+        // Combines the supplied prefix with the provider's continuation.
         public String complete(String continuation) {
             if (prefix.isEmpty() || continuation == null || continuation.isBlank()) return continuation;
             String output = continuation.strip();
@@ -22,8 +24,10 @@ public interface SqlGenerationStrategy {
         }
     }
 
+    // Builds a prompt using the question, retrieval context, and retry feedback.
     Prompt prompt(String question, Context context,
             SqlGenerator.Correction correction, Set<Reason> feedback);
 
+    // Parses the model response using the generation strategy's format.
     SqlGenerator.Candidate parse(String response, Context context);
 }

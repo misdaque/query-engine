@@ -25,6 +25,7 @@ public class SchemaIngestionService {
     private final DataSource business;
     private final Properties vocabulary;
 
+    // Loads the optional vocabulary used to label discovered business metadata.
     public SchemaIngestionService(@Qualifier("businessDataSource") DataSource business,
             @Value("${nl2sql.vocabulary:}") Resource vocabulary) throws IOException {
         this.business = business;
@@ -39,6 +40,7 @@ public class SchemaIngestionService {
 
     public record Snapshot(String database, List<Chunk> chunks, Map<SchemaLink, String> constraints) {}
 
+    // Produces a stable fingerprint for catalog or chunk content.
     static String hash(String text) {
         try {
             return HexFormat.of().formatHex(
@@ -87,6 +89,7 @@ public class SchemaIngestionService {
             ORDER BY r.nspname, r.relname, a.attnum, k.conname
             """;
 
+    // Discovers readable tables, columns, and relationships in one metadata snapshot.
     public Snapshot extract() {
         var tables = new TreeMap<String, Map<String, Column>>();
         var comments = new HashMap<String, String>();
@@ -94,28 +97,11 @@ public class SchemaIngestionService {
         try (var connection = business.getConnection();
              var statement = connection.createStatement();
              var rs = statement.executeQuery(DISCOVER)) {
-            while (rs.next()) {
-                String table = rs.getString("nspname") + "." + rs.getString("relname");
-                String column = rs.getString("attname");
-                comments.put(table, rs.getString("remarks"));
-                tables.computeIfAbsent(table, ignored -> new LinkedHashMap<>()).put(column,
-                        new Column(column, rs.getString("typname"), rs.getInt("attnum"),
-                                rs.getBoolean("nullable"), rs.getBoolean("pk"), rs.getBoolean("fk"),
-                                rs.getString("description")));
-                if (rs.getString("parent_column") != null) {
-                    String target = rs.getString("parent_schema") + "." + rs.getString("parent_table");
-                    links.putIfAbsent(new SchemaLink(table, target, column, rs.getString("parent_column")),
-                            rs.getString("conname"));
-                }
-            }
+            while (rs.next()) readColumn(rs, tables, comments, links);
             if (tables.isEmpty()) throw ApiException.unavailable("No readable business tables");
             links.keySet().removeIf(link -> link.source().equals(link.target())
                     || !tables.getOrDefault(link.target(), Map.of()).containsKey(link.targetColumn()));
-            var adjacent = new HashMap<String, List<String>>();
-            for (var link : links.keySet()) {
-                adjacent.computeIfAbsent(link.source(), ignored -> new ArrayList<>()).add(link.expression());
-                adjacent.computeIfAbsent(link.target(), ignored -> new ArrayList<>()).add(link.expression());
-            }
+            var adjacent = joinsByTable(links.keySet());
             var chunks = new ArrayList<Chunk>();
             tables.forEach((table, columns) -> chunks.add(chunk(table, comments.get(table),
                     List.copyOf(columns.values()), adjacent.getOrDefault(table, List.of()))));
@@ -125,6 +111,34 @@ public class SchemaIngestionService {
         }
     }
 
+    // Records a discovered column and its foreign-key link when one is available.
+    private void readColumn(ResultSet rs, Map<String, Map<String, Column>> tables,
+            Map<String, String> comments, Map<SchemaLink, String> links) throws SQLException {
+        String table = rs.getString("nspname") + "." + rs.getString("relname");
+        String column = rs.getString("attname");
+        comments.put(table, rs.getString("remarks"));
+        tables.computeIfAbsent(table, ignored -> new LinkedHashMap<>()).put(column,
+                new Column(column, rs.getString("typname"), rs.getInt("attnum"),
+                        rs.getBoolean("nullable"), rs.getBoolean("pk"), rs.getBoolean("fk"),
+                        rs.getString("description")));
+        if (rs.getString("parent_column") != null) {
+            String target = rs.getString("parent_schema") + "." + rs.getString("parent_table");
+            links.putIfAbsent(new SchemaLink(table, target, column, rs.getString("parent_column")),
+                    rs.getString("conname"));
+        }
+    }
+
+    // Indexes each approved join expression by both participating tables.
+    private Map<String, List<String>> joinsByTable(Set<SchemaLink> links) {
+        var adjacent = new HashMap<String, List<String>>();
+        for (var link : links) {
+            adjacent.computeIfAbsent(link.source(), ignored -> new ArrayList<>()).add(link.expression());
+            adjacent.computeIfAbsent(link.target(), ignored -> new ArrayList<>()).add(link.expression());
+        }
+        return adjacent;
+    }
+
+    // Builds a table chunk from discovered metadata and configured vocabulary.
     private Chunk chunk(String table, String comment, List<Column> columns, List<String> joins) {
         String[] parts = table.split("[.]");
         String label = parts[1].replace('_', ' ');
@@ -139,13 +153,16 @@ public class SchemaIngestionService {
         if (!label.isBlank()) aliases.add(label.strip());
         var text = new StringBuilder(table + " | " + name + " | " + domain)
                 .append("\n").append(description).append("\nAliases: ").append(aliases);
-        for (var c : columns) {
-            text.append("\n").append(c.name()).append(" ").append(c.type());
-            if (c.primary()) text.append(" PK");
-            if (c.foreign()) text.append(" FK");
-            if (c.description() != null) text.append(" ").append(c.description());
-        }
+        for (var column : columns) appendColumnText(text, column);
         joins.forEach(join -> text.append("\n").append(join));
         return new Chunk(table, name, domain, description, List.copyOf(aliases), columns, text.toString());
+    }
+
+    // Appends a column's type, key markers and description to the table chunk.
+    private void appendColumnText(StringBuilder text, Column column) {
+        text.append("\n").append(column.name()).append(" ").append(column.type());
+        if (column.primary()) text.append(" PK");
+        if (column.foreign()) text.append(" FK");
+        if (column.description() != null) text.append(" ").append(column.description());
     }
 }

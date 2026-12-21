@@ -8,7 +8,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.net.http.*;
-import java.util.*;
 
 /** One HTTP connection pool per configured role. */
 final class ModelHttpClient {
@@ -16,26 +15,19 @@ final class ModelHttpClient {
     private final HttpClient client;
     private final JsonMapper json;
 
+    // Configures a pooled HTTP client for one model endpoint.
     ModelHttpClient(Endpoint provider, JsonMapper json) {
         this.provider = provider;
         this.json = json;
         client = HttpClient.newBuilder().connectTimeout(provider.timeout()).build();
     }
 
+    // Sends a JSON request and maps provider or transport errors to API errors.
     JsonNode post(String path, Object body) {
         if (!provider.configured())
             throw ApiException.unavailable("Model configuration");
         try {
-            var builder =
-                    HttpRequest.newBuilder(URI.create(provider.url().replaceFirst("/+$", "") + path))
-                            .header("Content-Type", "application/json")
-                            .timeout(provider.timeout())
-                            .POST(
-                                    HttpRequest.BodyPublishers.ofString(
-                                            json.writeValueAsString(body)));
-            if (provider.key() != null && !provider.key().isBlank())
-                builder.header("Authorization", "Bearer " + provider.key());
-            var request = builder.build();
+            var request = buildRequest(path, body);
             var response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 429) throw limitError(path, response);
             if (response.statusCode() != 200)
@@ -60,6 +52,20 @@ final class ModelHttpClient {
         }
     }
 
+    // Builds the provider's JSON POST request with a timeout and optional credentials.
+    private HttpRequest buildRequest(String path, Object body) {
+        var builder =
+                HttpRequest.newBuilder(URI.create(provider.url().replaceFirst("/+$", "") + path))
+                        .header("Content-Type", "application/json")
+                        .timeout(provider.timeout())
+                        .POST(
+                                HttpRequest.BodyPublishers.ofString(
+                                        json.writeValueAsString(body)));
+        if (provider.key() != null && !provider.key().isBlank())
+            builder.header("Authorization", "Bearer " + provider.key());
+        return builder.build();
+    }
+
     // Only expose known error categories. Upstream messages can contain request details.
     private ApiException limitError(String path, HttpResponse<String> response) {
         String operation = path.endsWith("/embeddings") || path.endsWith("/embed") ? "Embedding" : "SQL generation";
@@ -73,15 +79,7 @@ final class ModelHttpClient {
         } catch (tools.jackson.core.JacksonException ignored) {
             // A gateway can return a non-JSON response.
         }
-        String reason = switch (code) {
-            case "credit_balance_exhausted" -> "API credits exhausted. Check API billing.";
-            case "organization_spend_limit_exceeded" -> "Organization spend limit reached.";
-            case "project_spend_limit_exceeded" -> "Project spend limit reached.";
-            case "api_key_spend_limit_exceeded" -> "API key spend limit reached.";
-            case "organization_usage_limit_exceeded" -> "Organization usage limit reached.";
-            case "insufficient_quota" -> "Insufficient API quota. Check billing and usage limits.";
-            default -> null;
-        };
+        String reason = quotaMessage(code);
         if (reason != null) return new ApiException(503, "PROVIDER_QUOTA", prefix + reason);
         if (type.equals("insufficient_quota")) {
             return new ApiException(503, "PROVIDER_QUOTA", prefix + "Insufficient API quota. Check API billing.");
@@ -97,6 +95,20 @@ final class ModelHttpClient {
     }
 
 
+    // Maps recognized provider quota codes to safe user-facing messages.
+    private String quotaMessage(String code) {
+        return switch (code) {
+            case "credit_balance_exhausted" -> "API credits exhausted. Check API billing.";
+            case "organization_spend_limit_exceeded" -> "Organization spend limit reached.";
+            case "project_spend_limit_exceeded" -> "Project spend limit reached.";
+            case "api_key_spend_limit_exceeded" -> "API key spend limit reached.";
+            case "organization_usage_limit_exceeded" -> "Organization usage limit reached.";
+            case "insufficient_quota" -> "Insufficient API quota. Check billing and usage limits.";
+            default -> null;
+        };
+    }
+
+    // Converts a JSON embedding array to numeric vector values.
     float[] vector(JsonNode vector) {
         if (!vector.isArray()) throw ApiException.unavailable("Embedding response");
         float[] values = new float[vector.size()];

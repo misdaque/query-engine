@@ -30,6 +30,7 @@ public class SchemaSynchronizationService {
     private final QueryEngineProperties.Embedding model;
     private final JsonMapper json;
 
+    // Configures the schema publication transaction and embedding dependencies.
     public SchemaSynchronizationService(
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
             @Qualifier("knowledgeTransactionManager") PlatformTransactionManager manager,
@@ -58,6 +59,7 @@ public class SchemaSynchronizationService {
      */
     private record Active(long version, String fingerprint, int tables, int chunks) {}
 
+    // Reads the active catalog version, fingerprint, and current-model counts.
     private Active current() {
         return db.queryForObject(
                 """
@@ -70,6 +72,7 @@ public class SchemaSynchronizationService {
                 model.identity());
     }
 
+    // Checks that both vector columns match the configured embedding dimension.
     public void checkDimensions() {
         var dimensions =
                 db.queryForList(
@@ -96,6 +99,7 @@ public class SchemaSynchronizationService {
                 .anyMatch(identity -> hash(snapshot + identity).equals(active.fingerprint()));
     }
 
+    // Reuses the current index or builds and publishes a compatible one.
     public synchronized Report sync() {
         checkDimensions();
         var snapshot = metadata.extract();
@@ -107,50 +111,68 @@ public class SchemaSynchronizationService {
         if (same && active.chunks() == count)
             return new Report(active.version(), count, columns, count, true);
         var vectors = vectorsFor(snapshot, active);
-        return tx.execute(
-                status -> {
-                    db.execute("lock table schema_version in share row exclusive mode");
-                    if (!current().equals(active))
-                        throw new ApiException(409, "CONCURRENT_SYNC", "Schema changed. Retry sync.");
-                    long version = active.version();
-                    if (same) {
-                        // Keep other models' indexes available for rollback. The current identity
-                        // scopes all retrieval, feedback and cache reads.
-                        var ids = new HashMap<String, UUID>();
-                        db.query("""
-                                select schema_name||'.'||physical_name,table_id from schema_catalog
-                                where schema_version=?
-                                """, rs -> { ids.put(rs.getString(1), rs.getObject(2, UUID.class)); }, version);
-                        saveVectors(snapshot, vectors, version, ids);
-                        return new Report(version, count, columns, count, false);
-                    }
-                    boolean bootstrap =
-                            version == 1 && active.tables() == 0 && active.chunks() == 0;
-                    if (!bootstrap) {
-                        version =
-                                db.queryForObject(
-                                        "select max(version_number)+1 from schema_version",
-                                        Long.class);
-                        db.update(
-                                "insert into schema_version(version_number,status) values"
-                                    + " (?,'BUILDING')",
-                                version);
-                    }
-                    save(snapshot, vectors, version);
-                    if (!bootstrap)
-                        db.update(
-                                "update schema_version set status='ARCHIVED' where"
-                                    + " status='ACTIVE'");
-                    db.update(
-                            "update schema_version set"
-                                + " status='ACTIVE',schema_fingerprint=?,activated_at=now() where"
-                                + " version_number=?",
-                            fingerprint,
-                            version);
-                    return new Report(version, count, columns, count, false);
-                });
+        return tx.execute(status -> {
+            lockCurrentVersion(active);
+            long version;
+            if (same) {
+                version = active.version();
+                refreshVectors(snapshot, vectors, version);
+            } else {
+                version = publishVersion(snapshot, vectors, active, fingerprint);
+            }
+            return new Report(version, count, columns, count, false);
+        });
     }
 
+    // Locks the version table and rejects a sync based on an outdated snapshot.
+    private void lockCurrentVersion(Active active) {
+        db.execute("lock table schema_version in share row exclusive mode");
+        if (!current().equals(active))
+            throw new ApiException(409, "CONCURRENT_SYNC", "Schema changed. Retry sync.");
+    }
+
+    // Updates vectors for the current model against the existing catalog.
+    private void refreshVectors(Snapshot snapshot, List<String> vectors, long version) {
+        // Keep other models' indexes available for rollback. The current identity
+        // scopes all retrieval, feedback and cache reads.
+        var ids = new HashMap<String, UUID>();
+        db.query("""
+                select schema_name||'.'||physical_name,table_id from schema_catalog
+                where schema_version=?
+                """, rs -> { ids.put(rs.getString(1), rs.getObject(2, UUID.class)); }, version);
+        saveVectors(snapshot, vectors, version, ids);
+    }
+
+    // Writes and activates a schema version inside the publication transaction.
+    private long publishVersion(Snapshot snapshot, List<String> vectors, Active active, String fingerprint) {
+        long version = active.version();
+        boolean bootstrap =
+                version == 1 && active.tables() == 0 && active.chunks() == 0;
+        if (!bootstrap) {
+            version =
+                    db.queryForObject(
+                            "select max(version_number)+1 from schema_version",
+                            Long.class);
+            db.update(
+                    "insert into schema_version(version_number,status) values"
+                        + " (?,'BUILDING')",
+                    version);
+        }
+        save(snapshot, vectors, version);
+        if (!bootstrap)
+            db.update(
+                    "update schema_version set status='ARCHIVED' where"
+                        + " status='ACTIVE'");
+        db.update(
+                "update schema_version set"
+                    + " status='ACTIVE',schema_fingerprint=?,activated_at=now() where"
+                    + " version_number=?",
+                fingerprint,
+                version);
+        return version;
+    }
+
+    // Reuses unchanged vectors and batches requests for missing embeddings.
     private List<String> vectorsFor(Snapshot snapshot, Active active) {
         var reusable = new HashMap<String, String>();
         db.query(
@@ -178,49 +200,71 @@ public class SchemaSynchronizationService {
         return snapshot.chunks().stream().map(c -> reusable.get(hash(c.text()))).toList();
     }
 
+    // Writes catalog metadata, vectors and approved links in publication order.
     private void save(Snapshot snapshot, List<String> vectors, long version) {
         var ids = new HashMap<String, UUID>();
         for (Chunk chunk : snapshot.chunks()) {
-            var parts = chunk.table().split("[.]");
-            UUID id = UUID.randomUUID();
+            UUID id = saveTable(snapshot.database(), chunk, version);
             ids.put(chunk.table(), id);
-            db.update(
-                    """
-                    insert into schema_catalog(table_id,database_name,schema_name,physical_name,logical_name,business_domain,
-                    description,is_queryable,schema_version,table_fingerprint) values (?,?,?,?,?,?,?,true,?,?)
-                    """,
-                    id,
-                    snapshot.database(),
-                    parts[0],
-                    parts[1],
-                    chunk.name(),
-                    chunk.domain(),
-                    chunk.description(),
-                    version,
-                    hash(chunk.toString()));
-            for (var c : chunk.columns())
-                db.update(
-                        """
-                        insert into column_catalog(table_id,column_name,logical_name,data_type,ordinal_position,description,
-                        is_nullable,is_primary_key,is_foreign_key,is_queryable) values (?,?,?,?,?,?,?,?,?,true)
-                        """,
-                        id,
-                        c.name(),
-                        c.name().replace('_', ' '),
-                        c.type(),
-                        c.position(),
-                        c.description(),
-                        c.nullable(),
-                        c.primary(),
-                        c.foreign());
-            for (var alias : chunk.aliases())
-                db.update(
-                        "insert into schema_alias(table_id,alias_name,is_verified,alias_source) values"
-                            + " (?,?,true,'GENERATED')",
-                        id,
-                        alias);
+            saveColumns(id, chunk);
+            saveAliases(id, chunk);
         }
         saveVectors(snapshot, vectors, version, ids);
+        saveRelationships(snapshot, ids);
+    }
+
+    // Inserts a queryable table and returns its catalog identifier.
+    private UUID saveTable(String database, Chunk chunk, long version) {
+        var parts = chunk.table().split("[.]");
+        UUID id = UUID.randomUUID();
+        db.update(
+                """
+                insert into schema_catalog(table_id,database_name,schema_name,physical_name,logical_name,business_domain,
+                description,is_queryable,schema_version,table_fingerprint) values (?,?,?,?,?,?,?,true,?,?)
+                """,
+                id,
+                database,
+                parts[0],
+                parts[1],
+                chunk.name(),
+                chunk.domain(),
+                chunk.description(),
+                version,
+                hash(chunk.toString()));
+        return id;
+    }
+
+    // Inserts column metadata for a catalog table.
+    private void saveColumns(UUID id, Chunk chunk) {
+        for (var c : chunk.columns())
+            db.update(
+                    """
+                    insert into column_catalog(table_id,column_name,logical_name,data_type,ordinal_position,description,
+                    is_nullable,is_primary_key,is_foreign_key,is_queryable) values (?,?,?,?,?,?,?,?,?,true)
+                    """,
+                    id,
+                    c.name(),
+                    c.name().replace('_', ' '),
+                    c.type(),
+                    c.position(),
+                    c.description(),
+                    c.nullable(),
+                    c.primary(),
+                    c.foreign());
+    }
+
+    // Inserts the verified aliases generated for a catalog table.
+    private void saveAliases(UUID id, Chunk chunk) {
+        for (var alias : chunk.aliases())
+            db.update(
+                    "insert into schema_alias(table_id,alias_name,is_verified,alias_source) values"
+                        + " (?,?,true,'GENERATED')",
+                    id,
+                    alias);
+    }
+
+    // Stores the approved relationships using their new catalog identifiers.
+    private void saveRelationships(Snapshot snapshot, Map<String, UUID> ids) {
         snapshot.constraints()
                 .forEach(
                         (link, name) ->
@@ -241,6 +285,7 @@ public class SchemaSynchronizationService {
                                                                 link.targetColumn())))));
     }
 
+    // Upserts the table vectors for this schema and embedding model.
     private void saveVectors(Snapshot snapshot, List<String> vectors, long version, Map<String, UUID> ids) {
         int index = 0;
         for (Chunk chunk : snapshot.chunks()) {

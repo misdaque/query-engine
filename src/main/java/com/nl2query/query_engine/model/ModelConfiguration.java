@@ -12,10 +12,12 @@ import org.springframework.context.annotation.Configuration;
 public class ModelConfiguration {
     private final ModelProviderRegistry providers;
 
+    // Wires the registry used to resolve configured provider implementations.
     public ModelConfiguration(ModelProviderRegistry providers) {
         this.providers = providers;
     }
 
+    // Creates the embedding provider for the application's embedding settings.
     @Bean
     public EmbeddingProvider embeddingProvider(QueryEngineProperties settings) {
         var config = settings.embedding();
@@ -25,11 +27,13 @@ public class ModelConfiguration {
         return MeteredProviders.embedding(config, factory.create(config));
     }
 
+    // Creates the provider used for SQL generation.
     @Bean
     public SqlGenerationProvider sqlGenerationProvider(QueryEngineProperties settings) {
         return textProvider(settings.generation());
     }
 
+    // Creates a metered generation provider for the supplied settings.
     public SqlGenerationProvider textProvider(Generation config) {
         var factory = providers.generation(config);
         if (!factory.configured(config))
@@ -37,6 +41,7 @@ public class ModelConfiguration {
         return MeteredProviders.generation(config, factory.create(config));
     }
 
+    // Creates the provider used for the separate explanation model.
     public SqlGenerationProvider explanationProvider(Generation config) {
         if (!providers.generation(config).configured(config))
             throw new IllegalArgumentException("Configure the separate explanation model");

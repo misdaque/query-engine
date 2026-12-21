@@ -9,14 +9,17 @@ import java.util.*;
 
 /** Wire helpers shared by the two built-in HTTP adapters. */
 final class ModelProtocol {
+    // Keeps shared provider protocol operations static.
     private ModelProtocol() {}
 
+    // Reads a valid token count from provider metadata when present.
     static Long count(JsonNode node, String field) {
         var value = node.path(field);
         return value.isIntegralNumber() && value.canConvertToLong() && value.asLong() >= 0
                 ? value.asLong() : null;
     }
 
+    // Creates an error for a model response that stopped before completing.
     static ApiException incomplete(String reason) {
         return switch (reason) {
             case "length" -> new ApiException(503, "UNAVAILABLE", "MODEL_OUTPUT_LIMIT",
@@ -28,6 +31,7 @@ final class ModelProtocol {
         };
     }
 
+    // Builds the request body shared by embedding providers.
     static Map<String, Object> embeddingBody(Embedding config, List<String> inputs) {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", config.model());
@@ -36,6 +40,7 @@ final class ModelProtocol {
         return body;
     }
 
+    // Builds the system and user messages for a chat generation request.
     static List<Map<String, String>> messages(String instructions, String input) {
         return List.of(Map.of("role", "system", "content", instructions),
                 Map.of("role", "user", "content", input));
