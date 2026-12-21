@@ -8,17 +8,21 @@ import java.util.function.Supplier;
 
 /** Decorate each actual invocation. Only immutable configuration and the client are shared. */
 final class MeteredProviders {
+    // Keeps provider metering wrappers static.
     private MeteredProviders() {}
 
+    // Wraps an embedding client to record usage for each call.
     static EmbeddingProvider embedding(Embedding config, EmbeddingClient client) {
         return (inputs, recorder) -> invoke(config, recorder, () -> client.embed(inputs));
     }
 
+    // Wraps a generation client to record usage for each call.
     static SqlGenerationProvider generation(Generation config, GenerationClient client) {
         return (instructions, input, recorder) ->
                 invoke(config, recorder, () -> client.generate(instructions, input));
     }
 
+    // Records provider usage before decoding the response.
     private static <T> T invoke(Endpoint endpoint, TokenUsageRecorder recorder, Supplier<ModelResponse<T>> call) {
         ModelResponse<T> response;
         try {

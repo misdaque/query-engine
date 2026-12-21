@@ -17,6 +17,7 @@ public class SchemaCatalogRepository {
     private final JdbcTemplate db;
     private final String model;
 
+    // Connects catalog reads to JDBC and the configured embedding identity.
     public SchemaCatalogRepository(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db, QueryEngineProperties settings) {
         this.db = db;
         model = settings.embedding().identity();
@@ -38,19 +39,23 @@ public class SchemaCatalogRepository {
             List<SchemaLink> joins,
             Map<String, String> primaryKeys,
             Map<String, String> labels) {
+        // Creates an access view with default labels.
         public Access(Version version, Map<String, Map<String, String>> columns,
                 List<SchemaLink> joins, Map<String, String> primaryKeys) {
             this(version, columns, joins, primaryKeys, Map.of());
         }
 
+        // Returns a catalog label or derives it from the physical name.
         public String label(String key) {
             return labels.getOrDefault(key, key.substring(key.lastIndexOf('.') + 1).replace('_', ' '));
         }
 
+        // Returns the table's single-column primary key when known.
         public Optional<String> primaryKey(String table) {
             return Optional.ofNullable(primaryKeys.get(table));
         }
 
+        // Narrows the access view to the selected tables, fields, keys, and links.
         public Access restrict(Set<String> tables) {
             var selected = new TreeMap<>(columns);
             selected.keySet().retainAll(tables);
@@ -72,6 +77,7 @@ public class SchemaCatalogRepository {
         }
     }
 
+    // Reads the active schema and policy versions with the current model identity.
     public Version version() {
         return db.queryForObject(
                 """
@@ -81,10 +87,19 @@ public class SchemaCatalogRepository {
                 (rs, i) -> new Version(rs.getLong(1), rs.getLong(2), model));
     }
 
+    // Loads the current access view for the requested catalog version.
     public Access access(Version v) {
         var columns = new TreeMap<String, Map<String, String>>();
         var keys = new TreeMap<String, String>();
         var labels = new HashMap<String, String>();
+        loadColumns(v, columns, keys, labels);
+        var links = loadRelationships(v, columns);
+        return new Access(v, columns, links, keys, labels);
+    }
+
+    // Loads readable fields with their labels and single-column primary keys.
+    private void loadColumns(Version v, Map<String, Map<String, String>> columns,
+            Map<String, String> keys, Map<String, String> labels) {
         db.query(
                 """
                 select schema_name||'.'||physical_name,c.column_name,c.data_type,
@@ -103,6 +118,10 @@ public class SchemaCatalogRepository {
                     if (rs.getString(6) != null) labels.put(table + "." + col, rs.getString(6));
                 },
                 v.schema());
+    }
+
+    // Loads approved links whose endpoints are both readable.
+    private List<SchemaLink> loadRelationships(Version v, Map<String, Map<String, String>> columns) {
         var links = new ArrayList<SchemaLink>();
         db.query(
                 """
@@ -122,6 +141,6 @@ public class SchemaCatalogRepository {
                 },
                 v.schema(),
                 v.schema());
-        return new Access(v, columns, links, keys, labels);
+        return links;
     }
 }

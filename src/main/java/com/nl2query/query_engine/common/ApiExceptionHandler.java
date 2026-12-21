@@ -20,12 +20,14 @@ public class ApiExceptionHandler {
      */
     record ErrorBody(String code, String message, UUID queryId, QueryDiagnostics diagnostics) {}
 
+    // Serializes the public error code, message, query ID, and diagnostics.
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ErrorBody> problem(ApiException e) {
         return ResponseEntity.status(e.status)
                 .body(new ErrorBody(e.code, e.getMessage(), e.queryId, e.diagnostics));
     }
 
+    // Returns the standard bad request response for invalid input.
     @ExceptionHandler({
         MethodArgumentNotValidException.class,
         MethodArgumentTypeMismatchException.class,
@@ -36,6 +38,7 @@ public class ApiExceptionHandler {
         return problem(ApiException.invalid());
     }
 
+    // Maps an unexpected exception to a generic unavailable response.
     @ExceptionHandler(Exception.class)
     ResponseEntity<ErrorBody> other() {
         return problem(ApiException.unavailable("Application dependency"));

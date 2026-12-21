@@ -15,10 +15,12 @@ import java.util.*;
 final class OllamaClient {
     private final ModelHttpClient http;
 
+    // Configures the Ollama client's shared HTTP transport.
     OllamaClient(Endpoint endpoint, JsonMapper json) {
         http = new ModelHttpClient(endpoint, json);
     }
 
+    // Requests Ollama embeddings and returns vectors and usage.
     ModelResponse<List<float[]>> embed(Embedding config, List<String> inputs) {
         var body = embeddingBody(config, inputs);
         body.put("truncate", false);
@@ -28,6 +30,7 @@ final class OllamaClient {
         return new ModelResponse<>(tokens, () -> vectors(response.path("embeddings"), inputs.size()));
     }
 
+    // Checks the embedding count and reads each Ollama vector.
     private List<float[]> vectors(JsonNode vectors, int size) {
         if (!vectors.isArray() || vectors.size() != size)
             throw ApiException.unavailable("Embedding batch");
@@ -36,6 +39,7 @@ final class OllamaClient {
         return result;
     }
 
+    // Requests an Ollama chat or completion response with usage metadata.
     ModelResponse<String> generate(Generation config, String instructions, String input) {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", config.model());
@@ -59,6 +63,7 @@ final class OllamaClient {
         return new ModelResponse<>(tokens, () -> content(result, completion));
     }
 
+    // Extracts text from the selected Ollama response format.
     private String content(JsonNode result, boolean completion) {
         String reason = result.path("done_reason").asString("");
         if (!result.path("done").asBoolean(false) || !"stop".equals(reason))

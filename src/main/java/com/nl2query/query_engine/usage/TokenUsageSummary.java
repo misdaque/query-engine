@@ -14,6 +14,7 @@ public record TokenUsageSummary(
     public record Call(Operation operation, String provider, String model, TokenUsage usage) {}
     public record Stage(int attempts, Long inputTokens, Long outputTokens, Long totalTokens) {}
 
+    // Aggregates recorded calls and embedding cache usage into a query summary.
     static TokenUsageSummary from(EmbeddingCache cache, List<Call> entries) {
         var calls = List.copyOf(entries);
         var all = totals(calls);
@@ -26,10 +27,12 @@ public record TokenUsageSummary(
                 all.inputTokens(), all.outputTokens(), all.totalTokens(), measurement, calls);
     }
 
+    // Summarizes usage for one operation.
     private static Stage stage(List<Call> calls, Operation operation) {
         return totals(calls.stream().filter(c -> c.operation() == operation).toList());
     }
 
+    // Combines the available token counts and tracks incomplete measurements.
     private static Stage totals(List<Call> calls) {
         return new Stage(calls.size(), sum(calls, TokenUsage::inputTokens),
                 sum(calls, TokenUsage::outputTokens), sum(calls, TokenUsage::totalTokens));

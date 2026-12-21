@@ -18,10 +18,12 @@ final class LiteralBindings {
     // Apply qualifiers only after comparing the complete original statement with the grammar.
     private final Map<Column, Table> qualifiers = new IdentityHashMap<>();
 
+    // Records a column qualifier to apply when building the normalized template.
     void qualify(Column column, String prefix) {
         qualifiers.put(column, prefix == null ? null : new Table(prefix));
     }
 
+    // Converts a raw SQL literal into a typed named parameter.
     JdbcNamedParameter bind(Expression expression, String type, String preferred) {
         String name = preferred;
         int index = values.size();
@@ -47,6 +49,7 @@ final class LiteralBindings {
         return new JdbcNamedParameter(name);
     }
 
+    // Builds the normalized SQL template with its collected bindings.
     ParameterizedQuery query(PlainSelect select) {
         qualifiers.forEach(Column::setTable);
         return new ParameterizedQuery(select.toString(), values, types);

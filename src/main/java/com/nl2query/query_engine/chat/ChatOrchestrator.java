@@ -45,6 +45,7 @@ public class ChatOrchestrator {
     private final RationaleProvider rationales;
     private final QueryEngineProperties settings;
 
+    // Wires the services used for chat, generation, validation, and execution.
     public ChatOrchestrator(
             RedisSessionStore sessions,
             QueryAuditService history,
@@ -93,10 +94,12 @@ public class ChatOrchestrator {
             Map<String, Object> diagnostics,
             QueryExplanation explanation) {}
 
+    // Processes a session question with an optional parent execution.
     public Response ask(String user, UUID session, String text, UUID parent, boolean readSemanticCache) {
         return process(user, session, text, parent, true, readSemanticCache);
     }
 
+    // Processes a standalone guest question.
     public Response askAsGuest(String question, boolean readSemanticCache) {
         // query_history requires both identifiers. This UUID groups only this execution.
         return process("guest", UUID.randomUUID(), question, null, false, readSemanticCache);
@@ -109,88 +112,116 @@ public class ChatOrchestrator {
         int attempts;
         final List<String> failures = new ArrayList<>();
 
+        // Starts diagnostics for a single query.
         Trace(UUID queryId) {
             this.queryId = queryId;
         }
 
+        // Captures retry, failure, and token usage details at the current stage.
         QueryDiagnostics snapshot(boolean failed) {
             return new QueryDiagnostics(attempts, failures, failed ? stage : null, usage.snapshot());
         }
     }
 
+    // Audits a question and records its outcome in the session when applicable.
     private Response process(
             String user, UUID session, String text, UUID parent, boolean useSession,
             boolean readSemanticCache) {
         long start = System.nanoTime();
         if (useSession) sessions.activity(user, session, "touch", null);
-        SqlGenerator.Correction correction = null;
-        String question = text;
-        if (parent != null) {
-            var previous = history.get(parent, user);
-            if (!previous.status().equals("SUCCESS") || previous.executed() == null)
-                throw ApiException.invalid();
-            correction =
-                    new SqlGenerator.Correction(
-                            previous.originalQuestion(), previous.executed().sql(), text);
-            question = previous.originalQuestion() + "\nCorrection: " + text;
-            if (question.length() > 2000) throw ApiException.invalid();
-        }
+        var request = prepareQuestion(user, text, parent);
         var version = catalog.version();
-        UUID id = history.begin(user, session, question, parent, version);
+        UUID id = history.begin(user, session, request.text(), parent, version);
         var trace = new Trace(id);
         Response response;
         try {
-            if (useSession) {
-                sessions.activity(
-                        user,
-                        session,
-                        "append",
-                        Map.of(
-                                "role",
-                                "user",
-                                "queryId",
-                                id,
-                                "question",
-                                text,
-                                "timestamp",
-                                Instant.now()));
-            }
+            if (useSession) appendQuestion(user, session, id, text);
             trace.stage = "INTENT";
-            guard.check(question);
+            guard.check(request.text());
             trace.stage = "RETRIEVAL";
-            response = run(user, id, parent, version, question, correction, start, readSemanticCache, trace);
+            response = executeQuestion(parent, version, request, start, readSemanticCache, trace);
         } catch (RuntimeException failure) {
-            ApiException problem =
-                    failure instanceof ApiException p ? p : ApiException.unavailable("Query processing");
-            problem.queryId = id;
-            if (failure instanceof SqlCandidateException candidate && trace.attempts == 0)
-                trace.failures.add(candidate.reason.name());
-            problem.diagnostics = trace.snapshot(true);
-            // Error messages can include model-generated clarification text.
-            log.warn("Query stopped queryId={} stage={} code={} reason={} attempts={}",
-                    id, trace.stage, problem.code, problem.reasonCode, trace.attempts);
-            history.fail(id, problem, elapsed(start));
-            if (!useSession) throw problem;
-            try {
-                sessions.activity(
-                        user,
-                        session,
-                        "append",
-                        Map.of(
-                                "role",
-                                "assistant",
-                                "queryId",
-                                id,
-                                "status",
-                                problem.code,
-                                "timestamp",
-                                Instant.now()));
-            } catch (ApiException ignored) {
-                /* Preserve original failure when the session has expired. */
-            }
+            var problem = recordFailure(failure, start, trace);
+            if (useSession) appendFailure(user, session, id, problem);
             throw problem;
         }
-        if (!useSession) return response;
+        if (useSession) appendSuccess(user, session, response, trace);
+        return response;
+    }
+
+    private record Question(String text, SqlGenerator.Correction correction) {}
+
+    // Builds a standalone question or attaches a correction to a prior successful query.
+    private Question prepareQuestion(String user, String text, UUID parent) {
+        if (parent == null) return new Question(text, null);
+        var previous = history.get(parent, user);
+        if (!previous.status().equals("SUCCESS") || previous.executed() == null)
+            throw ApiException.invalid();
+        var correction =
+                new SqlGenerator.Correction(
+                        previous.originalQuestion(), previous.executed().sql(), text);
+        String question = previous.originalQuestion() + "\nCorrection: " + text;
+        if (question.length() > 2000) throw ApiException.invalid();
+        return new Question(question, correction);
+    }
+
+    // Adds the user's submitted text to the session.
+    private void appendQuestion(String user, UUID session, UUID id, String text) {
+        sessions.activity(
+                user,
+                session,
+                "append",
+                Map.of(
+                        "role",
+                        "user",
+                        "queryId",
+                        id,
+                        "question",
+                        text,
+                        "timestamp",
+                        Instant.now()));
+    }
+
+    // Attaches diagnostics to a failed query and records the failure in history.
+    private ApiException recordFailure(RuntimeException failure, long start, Trace trace) {
+        UUID id = trace.queryId;
+        ApiException problem =
+                failure instanceof ApiException p ? p : ApiException.unavailable("Query processing");
+        problem.queryId = id;
+        if (failure instanceof SqlCandidateException candidate && trace.attempts == 0)
+            trace.failures.add(candidate.reason.name());
+        problem.diagnostics = trace.snapshot(true);
+        // Error messages can include model-generated clarification text.
+        log.warn("Query stopped queryId={} stage={} code={} reason={} attempts={}",
+                id, trace.stage, problem.code, problem.reasonCode, trace.attempts);
+        history.fail(id, problem, elapsed(start));
+        return problem;
+    }
+
+    // Adds the failure to the session, preserving the original error if it expired.
+    private void appendFailure(String user, UUID session, UUID id, ApiException problem) {
+        try {
+            sessions.activity(
+                    user,
+                    session,
+                    "append",
+                    Map.of(
+                            "role",
+                            "assistant",
+                            "queryId",
+                            id,
+                            "status",
+                            problem.code,
+                            "timestamp",
+                            Instant.now()));
+        } catch (ApiException ignored) {
+            /* Preserve original failure when the session has expired. */
+        }
+    }
+
+    // Adds a successful result summary with masked parameter values to the session.
+    private void appendSuccess(String user, UUID session, Response response, Trace trace) {
+        UUID id = trace.queryId;
         try {
             sessions.activity(
                     user,
@@ -219,53 +250,33 @@ public class ChatOrchestrator {
             p.diagnostics = trace.snapshot(false);
             throw p;
         }
-        return response;
     }
 
-    private Response run(
-            String user,
-            UUID id,
-            UUID parent,
-            SchemaCatalogRepository.Version version,
-            String question,
-            SqlGenerator.Correction correction,
-            long start,
-            boolean requestedCache, Trace trace) {
-        var config = settings.semanticCache();
-        boolean readCache = requestedCache && config.enabled();
+    // Chooses the cache or generation path and returns the audited result.
+    private Response executeQuestion(
+            UUID parent, SchemaCatalogRepository.Version version, Question request,
+            long start, boolean requestedCache, Trace trace) {
+        boolean readCache = requestedCache && settings.semanticCache().enabled();
         var diagnostics = new LinkedHashMap<String, Object>();
         diagnostics.put("embeddingModelVersion", version.model());
         var access = catalog.access(version);
         if (access.columns().isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
-        SqlTemplateCache.Search search;
-        if (readCache && parent == null) {
-            search = timed(diagnostics, "semanticSearchMs",
-                    () -> cache.search(question, access));
-        } else {
-            diagnostics.put("semanticSearchMs", 0L);
-            search = SqlTemplateCache.Search.disabled();
-        }
+        boolean searchCache = readCache && parent == null;
+        var search = searchExact(request.text(), access, searchCache, diagnostics);
         diagnostics.put("semanticCandidates", List.of());
+
         QueryContextRetriever.Context context;
         if (search.hit() == null) {
-            trace.usage.embeddingCache(EmbeddingCache.MISS);
-            var embedding = timed(diagnostics, "embeddingMs",
-                    () -> embeddings.lookup(question, trace.usage.recorder(Operation.QUESTION_EMBEDDING)));
-            if (embedding.cacheHit()) trace.usage.embeddingCache(EmbeddingCache.HIT);
-            context = timed(diagnostics, "ragMs",
-                    () -> retrieval.retrieve(question, embedding.vector(), access, readCache));
-            diagnostics.put("selectedChunks", context.chunks());
-            diagnostics.put("selectedRuleKeys", context.rules().stream().map(rule -> rule.key()).toList());
-            diagnostics.put("semanticCandidates", context.candidates().stream()
-                    .map(c -> Map.of("templateId", c.templateId(), "similarity", c.similarity())).toList());
+            context = retrieveContext(request.text(), access, readCache, diagnostics, trace);
             // A conflicting or invalid exact approval must still force fresh generation.
-            if (readCache && parent == null && "MISS".equals(search.outcome())) {
-                search = timed(diagnostics, "semanticSearchMs", () -> cache.searchSimilar(question, context));
+            if (searchCache && "MISS".equals(search.outcome())) {
+                search = timed(diagnostics, "semanticSearchMs", () -> cache.searchSimilar(request.text(), context));
             }
         } else {
             context = null;
             diagnostics.put("embeddingMs", 0L);
         }
+
         var hit = search.hit();
         diagnostics.put("cacheOutcome", search.outcome());
         diagnostics.put("equivalenceValidated", hit != null);
@@ -274,28 +285,64 @@ public class ChatOrchestrator {
         Executed executed;
         if (hit != null) {
             source = "EXACT_MATCH".equals(search.outcome()) ? "EXACT_CACHE" : "SEMANTIC_CACHE";
-            var selected = hit.tables();
-            diagnostics.put("selectedTables", selected);
-            diagnostics.put("generationAttempts", 0);
-            diagnostics.put("exampleCount", 0);
-            boolean active = cache.active(hit, version);
-            if (!active) throw stale();
-            executed = execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
+            executed = executeCached(request.text(), hit, version, diagnostics, trace);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
             diagnostics.put("selectedTables", context.access().columns().keySet());
             diagnostics.put("exampleCount", context.examples().size());
             executed = generateAndExecute(
-                    question, context, correction, diagnostics, trace);
+                    request.text(), context, request.correction(), diagnostics, trace);
         }
+        return recordSuccess(parent, version, start, search, source, executed, diagnostics, trace);
+    }
+
+    // Looks for an exact approval and records whether the lookup was skipped.
+    private SqlTemplateCache.Search searchExact(
+            String question, SchemaCatalogRepository.Access access, boolean enabled,
+            Map<String, Object> diagnostics) {
+        if (enabled) return timed(diagnostics, "semanticSearchMs", () -> cache.search(question, access));
+        diagnostics.put("semanticSearchMs", 0L);
+        return SqlTemplateCache.Search.disabled();
+    }
+
+    // Embeds the question and records the context selected for retrieval.
+    private QueryContextRetriever.Context retrieveContext(
+            String question, SchemaCatalogRepository.Access access, boolean readCache,
+            Map<String, Object> diagnostics, Trace trace) {
+        trace.usage.embeddingCache(EmbeddingCache.MISS);
+        var embedding = timed(diagnostics, "embeddingMs",
+                () -> embeddings.lookup(question, trace.usage.recorder(Operation.QUESTION_EMBEDDING)));
+        if (embedding.cacheHit()) trace.usage.embeddingCache(EmbeddingCache.HIT);
+        var context = timed(diagnostics, "ragMs",
+                () -> retrieval.retrieve(question, embedding.vector(), access, readCache));
+        diagnostics.put("selectedChunks", context.chunks());
+        diagnostics.put("selectedRuleKeys", context.rules().stream().map(rule -> rule.key()).toList());
+        diagnostics.put("semanticCandidates", context.candidates().stream()
+                .map(c -> Map.of("templateId", c.templateId(), "similarity", c.similarity())).toList());
+        return context;
+    }
+
+    // Checks that a cached template is current before validating and executing it.
+    private Executed executeCached(
+            String question, SqlTemplateCache.Hit hit, SchemaCatalogRepository.Version version,
+            Map<String, Object> diagnostics, Trace trace) {
+        var selected = hit.tables();
+        diagnostics.put("selectedTables", selected);
+        diagnostics.put("generationAttempts", 0);
+        diagnostics.put("exampleCount", 0);
+        if (!cache.active(hit, version)) throw stale();
+        return execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
+    }
+
+    // Records a successful execution and builds the response with its diagnostics.
+    private Response recordSuccess(
+            UUID parent, SchemaCatalogRepository.Version version, long start, SqlTemplateCache.Search search,
+            String source, Executed executed, Map<String, Object> diagnostics, Trace trace) {
+        UUID id = trace.queryId;
         var query = executed.query();
         var result = executed.result();
-        if (log.isInfoEnabled()) {
-            // Only validated statements reach here. Mask named bindings and literal LIMITs.
-            String sql = query.sql().replaceAll(":[a-zA-Z0-9_]+|\\b[0-9]+\\b", "?").replaceAll("\\s+", " ");
-            log.info("Query executed queryId={} source={} executionMs={} sql={}",
-                    id, source, diagnostics.get("executionMs"), sql);
-        }
+        var hit = search.hit();
+        logExecution(id, source, query, diagnostics);
         UUID template = hit == null ? null : hit.templateId();
         trace.stage = "AUDIT";
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
@@ -332,6 +379,16 @@ public class ChatOrchestrator {
                 executed.explanation());
     }
 
+    // Logs validated SQL with parameter names and numeric values masked.
+    private void logExecution(UUID id, String source, ParameterizedQuery query, Map<String, Object> diagnostics) {
+        if (log.isInfoEnabled()) {
+            // Only validated statements reach here. Mask named bindings and literal LIMITs.
+            String sql = query.sql().replaceAll(":[a-zA-Z0-9_]+|\\b[0-9]+\\b", "?").replaceAll("\\s+", " ");
+            log.info("Query executed queryId={} source={} executionMs={} sql={}",
+                    id, source, diagnostics.get("executionMs"), sql);
+        }
+    }
+
     private record Executed(ParameterizedQuery query, QueryExecutor.Result result, QueryExplanation explanation) {}
 
     // One shared budget covers malformed output, validation and correctable PostgreSQL errors.
@@ -363,6 +420,7 @@ public class ChatOrchestrator {
         }
     }
 
+    // Validates and executes a candidate against the current catalog, then describes the result.
     private Executed execute(
             String question,
             SqlGenerator.Candidate candidate,
@@ -375,32 +433,49 @@ public class ChatOrchestrator {
         var validated = validator.validate(query, catalog.access(version).restrict(selected));
         trace.stage = "EXECUTION";
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
-        BusinessRationale rationale = null;
+        var rationale = requestRationale(question, candidate, query, diagnostics, trace);
+        var explanation = explainResult(validated, rationale, result, diagnostics);
+        return new Executed(query, result, explanation);
+    }
+
+    // Requests a business rationale and records when the provider is unavailable.
+    private BusinessRationale requestRationale(
+            String question, SqlGenerator.Candidate candidate, ParameterizedQuery query,
+            Map<String, Object> diagnostics, Trace trace) {
         try {
-            rationale = rationales.rationale(question, query, candidate.rationale(),
+            return rationales.rationale(question, query, candidate.rationale(),
                     trace.usage.recorder(Operation.QUERY_EXPLANATION));
         } catch (RuntimeException unavailable) {
             diagnostics.put("rationaleUnavailable", true);
+            return null;
         }
-        QueryExplanation explanation = null;
+    }
+
+    // Describes a successful result and records any display failure.
+    private QueryExplanation explainResult(
+            SqlValidator.ValidatedQuery validated, BusinessRationale rationale,
+            QueryExecutor.Result result, Map<String, Object> diagnostics) {
         try {
-            explanation = QueryExplanationService.explain(
+            return QueryExplanationService.explain(
                     validated, rationale, result.truncated(), result.rows().size());
         } catch (RuntimeException failure) {
             // Never retry a successful business query because a display feature failed.
             diagnostics.put("explanationUnavailable", true);
+            return null;
         }
-        return new Executed(query, result, explanation);
     }
 
+    // Creates the error used when the catalog or cached template becomes stale.
     private static ApiException stale() {
         return new ApiException(409, "STALE", "Schema or template changed. Retry the question.");
     }
 
+    // Returns the elapsed time in milliseconds from a monotonic start time.
     private static long elapsed(long start) {
         return (System.nanoTime() - start) / 1_000_000;
     }
 
+    // Runs an operation and accumulates its duration even if it fails.
     private static <T> T timed(Map<String, Object> timings, String key, Supplier<T> work) {
         long start = System.nanoTime();
         try {

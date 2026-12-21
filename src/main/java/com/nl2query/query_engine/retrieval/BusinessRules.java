@@ -12,6 +12,7 @@ import java.util.*;
 public record BusinessRules(JdbcTemplate db) {
     public record Rule(String key, String definition) {}
 
+    // Loads approved definitions whose triggers and required fields match the selected scope.
     public List<Rule> select(String question, Set<String> anchors, Access scope, int limit) {
         var columns = scope.columns().entrySet().stream()
                 .flatMap(e -> e.getValue().keySet().stream().map(name -> e.getKey() + "." + name))

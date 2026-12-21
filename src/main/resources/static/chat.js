@@ -16,6 +16,7 @@ try {
   preferCache = localStorage.getItem(cacheKey) !== 'false';
 } catch { /* Storage is optional. Keep the preference in this tab. */ }
 
+// Reflects cache availability and the saved preference in the checkbox.
 function showCacheSetting(available) {
   cacheReads.disabled = !available;
   cacheReads.checked = available && preferCache;
@@ -41,6 +42,7 @@ function el(tag, text, className) {
   return node;
 }
 
+// Creates a button with an action and an optional icon.
 function button(text, action, icon) {
   const node = el('button', text);
   node.type = 'button';
@@ -55,6 +57,7 @@ function button(text, action, icon) {
   return node;
 }
 
+// Calls a query-engine endpoint and exposes structured errors to the chat.
 async function api(path, data) {
   const response = await fetch('/api/v1' + path, {
     method: data ? 'POST' : 'GET',
@@ -73,6 +76,7 @@ async function api(path, data) {
   return result;
 }
 
+// Fetches service readiness and updates the details display.
 async function diagnostics() {
   $('#refresh').disabled = true;
   let status;
@@ -81,6 +85,12 @@ async function diagnostics() {
   } catch {
     status = {};
   }
+  renderDiagnostics(status);
+  $('#refresh').disabled = false;
+}
+
+// Renders database and provider readiness in the chat header and details dialog.
+function renderDiagnostics(status) {
   if (typeof status.semanticCacheReadsEnabled === 'boolean') {
     showCacheSetting(status.semanticCacheReadsEnabled);
   }
@@ -103,9 +113,9 @@ async function diagnostics() {
   for (const [key, value] of Object.entries(info)) {
     dl.append(el('dt', key), el('dd', value ?? '—'));
   }
-  $('#refresh').disabled = false;
 }
 
+// Lists conversations containing the current filter text.
 function recent() {
   const list = $('#recent');
   const filter = $('#filter').value.trim().toLowerCase();
@@ -121,6 +131,7 @@ function recent() {
   if (!list.childElementCount) list.append(el('p', filter ? 'No matching chats' : 'Your chats will appear here.'));
 }
 
+// Restores a conversation and its draft in the main panel.
 function openChat(chat) {
   active = chat;
   guest = chat.guest;
@@ -135,16 +146,19 @@ function openChat(chat) {
   thread.scrollTop = thread.scrollHeight;
 }
 
+// Opens an empty conversation for the current user or guest.
 function newChat() {
   openChat({user, guest, turns: [], draft: '', parent: null, replyTarget: null, sessionId: null, busy: false});
 }
 
+// Sets the turn used as context for the next question.
 function setParent(chat, turn) {
   chat.parent = turn;
   // Keep the selected result available if the user switches back before sending.
   if (turn) chat.replyTarget = turn;
 }
 
+// Updates the composer controls, prompt text, and input height.
 function composer() {
   input.setCustomValidity('');
   const {parent, replyTarget} = active;
@@ -164,12 +178,14 @@ function composer() {
   $('#send').disabled = active.busy || !input.value.trim();
 }
 
+// Selects a prior turn and focuses the question input.
 function replyTo(turn) {
   setParent(active, turn);
   composer();
   input.focus();
 }
 
+// Builds an answer heading with optional details and token usage.
 function heading(title, subtitle, usage) {
   const node = el('div', null, 'answer');
   const logo = el('img');
@@ -181,6 +197,7 @@ function heading(title, subtitle, usage) {
   return node;
 }
 
+// Renders expandable token usage for an answer.
 function usageView(usage) {
   const details = el('details', null, 'usage');
   const format = value => value == null ? 'Unknown' : value.toLocaleString();
@@ -188,6 +205,16 @@ function usageView(usage) {
     ? (usage.measurement === 'PARTIAL' ? 'Partial token usage' : 'Token usage unavailable')
     : format(usage.totalTokens) + (usage.totalTokens === 1 ? ' token' : ' tokens');
   details.append(el('summary', label));
+  const rows = usageRows(usage, format);
+  details.append(dataTable({columns: ['Operation', 'Model', 'Input', 'Output', 'Total'], rows}));
+  if (usage.totalTokens == null) {
+    details.append(el('p', 'The provider did not report all counts. The total is unknown.', 'hint'));
+  }
+  return details;
+}
+
+// Builds token counts for each provider call, including cached or skipped operations.
+function usageRows(usage, format) {
   const labels = {
     QUESTION_EMBEDDING: 'Question embedding',
     SQL_GENERATION: 'SQL generation',
@@ -210,13 +237,10 @@ function usageView(usage) {
   }
   if (!usage.generation.attempts) rows.push(['SQL generation · skipped', '—', 0, 0, 0]);
   rows.push(['Total', '', format(usage.totalInputTokens), format(usage.totalOutputTokens), format(usage.totalTokens)]);
-  details.append(dataTable({columns: ['Operation', 'Model', 'Input', 'Output', 'Total'], rows}));
-  if (usage.totalTokens == null) {
-    details.append(el('p', 'The provider did not report all counts. The total is unknown.', 'hint'));
-  }
-  return details;
+  return rows;
 }
 
+// Renders query results in column order.
 function dataTable(result) {
   const wrap = el('div', null, 'scroll');
   const table = el('table');
@@ -231,6 +255,7 @@ function dataTable(result) {
   return wrap;
 }
 
+// Renders the rationale, calculation steps, and limitations.
 function explanationView(explanation) {
   const section = el('section', null, 'explanation');
   const {rationale, steps, limitations} = explanation;
@@ -247,6 +272,7 @@ function explanationView(explanation) {
   return section;
 }
 
+// Renders executed SQL and parameters with a copy action.
 function sqlView(result) {
   const details = el('details');
   details.ontoggle = () => {
@@ -268,61 +294,44 @@ function sqlView(result) {
   return details;
 }
 
+// Builds the five available feedback choices for a turn.
 function rating(turn, owner) {
   const section = el('details');
   section.append(el('summary', 'Rate result'));
   const choices = el('div', null, 'actions');
   const note = el('p', 'Ratings are final. Five stars approves this SQL for indexing. Lower ratings can suspend a reused template.', 'hint');
   for (let value = 1; value <= 5; value++) {
-    choices.append(button(value + ' ★', async () => {
-      if (turn.ratingPending || turn.rating) return;
-      turn.ratingPending = true;
-      note.textContent = 'Saving…';
-      try {
-        const state = await api('/queries/' + turn.result.queryId + '/feedback', {userId:owner, rating:value});
-        turn.rating = 'Rated ' + state.rating + '/5 · ' + state.status.toLowerCase().replaceAll('_',' ');
-        section.replaceWith(el('span', turn.rating, 'hint'));
-      } catch (error) {
-        note.textContent = error.message;
-      } finally {
-        turn.ratingPending = false;
-      }
-    }));
+    choices.append(button(value + ' ★', () => saveRating(turn, owner, value, section, note)));
   }
   section.append(note, choices);
   return section;
 }
 
+// Saves one rating and updates its controls with the result.
+async function saveRating(turn, owner, value, section, note) {
+  if (turn.ratingPending || turn.rating) return;
+  turn.ratingPending = true;
+  note.textContent = 'Saving…';
+  try {
+    const state = await api('/queries/' + turn.result.queryId + '/feedback', {userId:owner, rating:value});
+    turn.rating = 'Rated ' + state.rating + '/5 · ' + state.status.toLowerCase().replaceAll('_',' ');
+    section.replaceWith(el('span', turn.rating, 'hint'));
+  } catch (error) {
+    note.textContent = error.message;
+  } finally {
+    turn.ratingPending = false;
+  }
+}
+
+// Renders a turn and its available follow-up actions.
 function message(turn) {
   const node = el('article', null, 'turn');
   node.append(el('p', turn.text, 'question'));
   const actions = el('div', null, 'actions');
   if (turn.error) {
-    const needsDetail = turn.error.code === 'CLARIFICATION_REQUIRED';
-    node.append(heading(needsDetail ? 'One more detail' : 'Couldn’t answer this question',
-      null, turn.error.diagnostics?.tokenUsage));
-    node.append(el('p', turn.error.message, 'notice'));
-    if (turn.error.queryId) node.append(el('p', 'Query ID: ' + turn.error.queryId, 'hint'));
-    const edit = button('Edit question', () => {
-      active.draft = input.value = turn.text;
-      replyTo(turn.parent);
-    });
-    edit.disabled = active.busy;
-    actions.append(edit);
+    renderTurnError(node, actions, turn);
   } else if (turn.result) {
-    const r = turn.result;
-    const sources = {LLM_GENERATED:'LLM generated', FEEDBACK_CORRECTED:'Refined query',
-      SEMANTIC_CACHE:'Semantic cache', EXACT_CACHE:'Exact cache'};
-    const count = r.rowCount + (r.rowCount === 1 ? ' row' : ' rows') + (r.truncated ? ' · Truncated' : '');
-    const time = r.latencyMs < 1000 ? r.latencyMs + ' ms' : (r.latencyMs / 1000).toFixed(2) + ' s';
-    node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time, r.diagnostics?.tokenUsage));
-    if (r.explanation) node.append(explanationView(r.explanation));
-    node.append(r.rowCount ? dataTable(r) : el('p', 'No matching rows. Try changing the filters.'));
-    if (turn.parent?.result?.sql === r.sql && JSON.stringify(turn.parent.result.parameters) === JSON.stringify(r.parameters)) {
-      node.append(el('p', 'The SQL and parameters are unchanged. Check whether the model applied your correction.', 'notice'));
-    }
-    node.append(sqlView(r));
-    actions.append(turn.rating ? el('span', turn.rating, 'hint') : rating(turn, active.user));
+    renderTurnResult(node, actions, turn);
   } else {
     const waiting = heading('Running your question…');
     waiting.classList.add('waiting');
@@ -337,6 +346,39 @@ function message(turn) {
   return node;
 }
 
+// Renders a query error and adds an action to edit the original question.
+function renderTurnError(node, actions, turn) {
+  const needsDetail = turn.error.code === 'CLARIFICATION_REQUIRED';
+  node.append(heading(needsDetail ? 'One more detail' : 'Couldn’t answer this question',
+    null, turn.error.diagnostics?.tokenUsage));
+  node.append(el('p', turn.error.message, 'notice'));
+  if (turn.error.queryId) node.append(el('p', 'Query ID: ' + turn.error.queryId, 'hint'));
+  const edit = button('Edit question', () => {
+    active.draft = input.value = turn.text;
+    replyTo(turn.parent);
+  });
+  edit.disabled = active.busy;
+  actions.append(edit);
+}
+
+// Renders result details, SQL, and the current rating controls.
+function renderTurnResult(node, actions, turn) {
+  const r = turn.result;
+  const sources = {LLM_GENERATED:'LLM generated', FEEDBACK_CORRECTED:'Refined query',
+    SEMANTIC_CACHE:'Semantic cache', EXACT_CACHE:'Exact cache'};
+  const count = r.rowCount + (r.rowCount === 1 ? ' row' : ' rows') + (r.truncated ? ' · Truncated' : '');
+  const time = r.latencyMs < 1000 ? r.latencyMs + ' ms' : (r.latencyMs / 1000).toFixed(2) + ' s';
+  node.append(heading(count, (sources[r.source] || r.source) + ' · ' + time, r.diagnostics?.tokenUsage));
+  if (r.explanation) node.append(explanationView(r.explanation));
+  node.append(r.rowCount ? dataTable(r) : el('p', 'No matching rows. Try changing the filters.'));
+  if (turn.parent?.result?.sql === r.sql && JSON.stringify(turn.parent.result.parameters) === JSON.stringify(r.parameters)) {
+    node.append(el('p', 'The SQL and parameters are unchanged. Check whether the model applied your correction.', 'notice'));
+  }
+  node.append(sqlView(r));
+  actions.append(turn.rating ? el('span', turn.rating, 'hint') : rating(turn, active.user));
+}
+
+// Refreshes the active chat, recent conversations, and composer.
 function render() {
   $('#workspace').classList.toggle('started', active.turns.length > 0);
   thread.replaceChildren(...active.turns.map(message));
@@ -344,6 +386,7 @@ function render() {
   composer();
 }
 
+// Routes a turn to the guest, refinement, or session query endpoint.
 async function run(chat, turn) {
   const readSemanticCache = cacheReads.checked;
   if (chat.guest) return api('/chat/query/guest', {question:turn.text, readSemanticCache});
@@ -358,6 +401,7 @@ async function run(chat, turn) {
   return api('/chat/query', {...session, question:turn.question});
 }
 
+// Validates the question, executes the turn, and refreshes the active chat.
 async function submit(event) {
   event.preventDefault();
   const chat = active;
@@ -371,29 +415,39 @@ async function submit(event) {
     return;
   }
   const turn = {text, question, parent};
-  if (!chat.turns.length) chats.unshift(chat);
-  chat.turns.push(turn);
-  chat.draft = input.value = '';
-  chat.busy = true;
-  render();
-  thread.scrollTop = thread.scrollHeight;
+  startTurn(chat, turn);
   try {
     turn.result = await run(chat, turn);
     if (!chat.guest) setParent(chat, turn);
   } catch (error) {
-    turn.error = error;
-    turn.clarify = error.code === 'CLARIFICATION_REQUIRED' && !chat.guest;
-    if (turn.clarify) setParent(chat, turn);
-    if (error.code === 'NOT_FOUND' && !chat.guest) {
-      chat.sessionId = null;
-      turn.error = new Error('The session or query expired. Edit and resend to open a new session.');
-    }
+    handleTurnError(chat, turn, error);
   } finally {
     chat.busy = false;
     if (chat === active) {
       render();
       thread.scrollTop = Math.min(thread.scrollHeight, thread.lastElementChild.offsetTop - thread.offsetTop - 16);
     }
+  }
+}
+
+// Queues a turn, resets the composer, and shows the pending response.
+function startTurn(chat, turn) {
+  if (!chat.turns.length) chats.unshift(chat);
+  chat.turns.push(turn);
+  chat.draft = input.value = '';
+  chat.busy = true;
+  render();
+  thread.scrollTop = thread.scrollHeight;
+}
+
+// Records a failed turn and resets expired sessions for the next submission.
+function handleTurnError(chat, turn, error) {
+  turn.error = error;
+  turn.clarify = error.code === 'CLARIFICATION_REQUIRED' && !chat.guest;
+  if (turn.clarify) setParent(chat, turn);
+  if (error.code === 'NOT_FOUND' && !chat.guest) {
+    chat.sessionId = null;
+    turn.error = new Error('The session or query expired. Edit and resend to open a new session.');
   }
 }
 

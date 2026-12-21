@@ -28,6 +28,7 @@ public class ChatController {
     private final RedisSessionStore sessions;
     private final QueryAuditService history;
 
+    // Wires the session, query processing, and history services for the API.
     public ChatController(
             ChatOrchestrator chat, RedisSessionStore sessions, QueryAuditService history) {
         this.chat = chat;
@@ -70,38 +71,45 @@ public class ChatController {
                     String correction,
             @Schema(description = CACHE_OPTION, defaultValue = "true") Boolean readSemanticCache) {}
 
+    // Starts a session for the supplied user.
     @PostMapping("/sessions")
     public RedisSessionStore.Session create(@Valid @RequestBody User request) {
         return sessions.create(request.userId());
     }
 
+    // Returns the saved messages for a session.
     @GetMapping("/sessions/{sessionId}/messages")
     public List<JsonNode> messages(@PathVariable UUID sessionId, @RequestParam String userId) {
         return sessions.activity(userId, sessionId, "read", null);
     }
 
+    // Closes the specified user session.
     @DeleteMapping("/sessions/{sessionId}")
     public void close(@PathVariable UUID sessionId, @RequestParam String userId) {
         sessions.activity(userId, sessionId, "delete", null);
     }
 
+    // Submits a question using a session and the requested cache setting.
     @PostMapping("/chat/query")
     public ChatOrchestrator.Response ask(@Valid @RequestBody Request request) {
         return chat.ask(request.userId(), request.sessionId(), request.question(), null,
                 !Boolean.FALSE.equals(request.readSemanticCache()));
     }
 
+    // Submits a standalone guest question.
     @PostMapping("/chat/query/guest")
     public ChatOrchestrator.Response askAsGuest(@Valid @RequestBody Question request) {
         return chat.askAsGuest(request.question(), !Boolean.FALSE.equals(request.readSemanticCache()));
     }
 
+    // Returns one query execution from the caller's history.
     @GetMapping("/queries/{queryId}")
     public QueryAuditService.Execution get(
             @PathVariable UUID queryId, @RequestParam String userId) {
         return history.get(queryId, userId);
     }
 
+    // Submits a correction for a prior execution.
     @PostMapping("/queries/{queryId}/refine")
     public ChatOrchestrator.Response refine(
             @PathVariable UUID queryId, @Valid @RequestBody Refinement request) {

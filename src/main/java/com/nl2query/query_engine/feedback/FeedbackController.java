@@ -20,6 +20,7 @@ import java.util.UUID;
 public class FeedbackController {
     private final FeedbackService service;
 
+    // Connects the feedback endpoints to the feedback service.
     public FeedbackController(FeedbackService service) {
         this.service = service;
     }
@@ -34,12 +35,14 @@ public class FeedbackController {
                     int rating,
             @Size(max = 2000) String comment) {}
 
+    // Submits a rating for the caller's query.
     @PostMapping
     public FeedbackService.State submit(
             @PathVariable UUID queryId, @Valid @RequestBody Rating input) {
         return service.submit(queryId, input.userId(), input.rating(), input.comment());
     }
 
+    // Returns the caller's recorded rating and processing status.
     @GetMapping
     public FeedbackService.State get(@PathVariable UUID queryId, @RequestParam String userId) {
         return service.get(queryId, userId);

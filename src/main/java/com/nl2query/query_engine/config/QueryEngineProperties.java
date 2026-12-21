@@ -32,10 +32,12 @@ public record QueryEngineProperties(
 
     /** Built-in IDs remain stable for configuration and existing embedding identities. */
     public static final class Protocol {
+        // Keeps provider ID utilities static.
         private Protocol() {}
         public static final String OPENAI_COMPATIBLE = "OPENAI_COMPATIBLE";
         public static final String OLLAMA = "OLLAMA";
 
+        // Normalizes provider IDs and accepts the legacy OpenAI-compatible spelling.
         public static String normalize(String id) {
             if (id == null || !id.matches("[a-zA-Z0-9_-]+"))
                 throw new IllegalArgumentException("Invalid model provider ID");
@@ -51,11 +53,13 @@ public record QueryEngineProperties(
         public final boolean jsonResponse;
         public final boolean textCompletion;
 
+        // Sets the response and completion capabilities of a generation profile.
         Profile(boolean jsonResponse, boolean textCompletion) {
             this.jsonResponse = jsonResponse;
             this.textCompletion = textCompletion;
         }
 
+        // Returns the stop sequences used by the completion profile.
         public List<String> stopSequences() {
             return this == SQLCODER ? List.of("\n###", "\\n\\n###", "[/SQL]") : List.of();
         }
@@ -64,12 +68,18 @@ public record QueryEngineProperties(
     public enum ExplanationMode { INLINE, DETERMINISTIC, SEPARATE_MODEL }
 
     public interface Endpoint {
+        // Returns the provider identifier.
         String provider();
+        // Returns the provider's base URL.
         String url();
+        // Returns the configured API credential.
         String key();
+        // Returns the model identifier.
         String model();
+        // Returns the request timeout.
         Duration timeout();
 
+        // Checks whether the required endpoint settings are present.
         default boolean configured() {
             return provider() != null && url() != null && !url().isBlank()
                     && model() != null && !model().isBlank()
@@ -80,6 +90,7 @@ public record QueryEngineProperties(
     public record Embedding(String provider, String url, String key, String model,
             Duration timeout, String version, int dimensions, boolean sendDimensions,
             String questionPrefix, String documentPrefix) implements Endpoint {
+        // Normalizes embedding settings and validates the vector dimensions and version.
         public Embedding {
             provider = Protocol.normalize(provider);
             if (dimensions < 1 || version == null || version.isBlank())
@@ -111,6 +122,7 @@ public record QueryEngineProperties(
 
     public record Generation(String provider, String url, String key, String model,
             Duration timeout, Profile profile, Double temperature, int maxTokens) implements Endpoint {
+        // Normalizes generation settings and validates the profile, token limit, and temperature.
         public Generation {
             provider = Protocol.normalize(provider);
             if (profile == null || maxTokens < 1)
@@ -122,6 +134,7 @@ public record QueryEngineProperties(
     }
 
     public record Explanation(ExplanationMode mode, Generation generator) {
+        // Validates that separate explanations have a configured structured generator.
         public Explanation {
             if (mode == null || mode == ExplanationMode.SEPARATE_MODEL && (generator == null
                     || !generator.configured() || generator.profile() != Profile.STRUCTURED_JSON))
@@ -134,6 +147,7 @@ public record QueryEngineProperties(
      * time.
      */
     public record Execution(int maxRows, int statementTimeoutMs) {
+        // Validates the row limit and database statement timeout.
         public Execution {
             if (maxRows < 1
                     || maxRows > 10000
@@ -148,6 +162,7 @@ public record QueryEngineProperties(
      * prompt.
      */
     public record Retrieval(int topK, int maxContextChars, @DefaultValue("6") int maxRules) {
+        // Validates the maximum number of business rules for a prompt.
         public Retrieval {
             if (maxRules < 1) throw new IllegalArgumentException("Provide a positive retrieval.max-rules");
         }
@@ -156,6 +171,7 @@ public record QueryEngineProperties(
     /** Both thresholds use cosine similarity. A reusable query must also qualify as an example. */
     public record Semantic(boolean enabled, boolean exactEnabled, int topK,
             double minSimilarity, double exampleRetrievalThreshold) {
+        // Validates the cache candidate count and similarity threshold ordering.
         public Semantic {
             if (topK < 1 || !(0 <= exampleRetrievalThreshold
                     && exampleRetrievalThreshold <= minSimilarity && minSimilarity <= 1))

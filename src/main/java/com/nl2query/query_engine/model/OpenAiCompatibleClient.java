@@ -15,10 +15,12 @@ import java.util.*;
 final class OpenAiCompatibleClient {
     private final ModelHttpClient http;
 
+    // Configures the OpenAI-compatible client's HTTP transport.
     OpenAiCompatibleClient(Endpoint endpoint, JsonMapper json) {
         http = new ModelHttpClient(endpoint, json);
     }
 
+    // Requests an embedding batch and returns vectors and usage.
     ModelResponse<List<float[]>> embed(Embedding config, List<String> inputs) {
         var response = http.post("/embeddings", embeddingBody(config, inputs));
         var usage = response.path("usage");
@@ -29,6 +31,7 @@ final class OpenAiCompatibleClient {
         return new ModelResponse<>(tokens, () -> vectors(response.path("data"), inputs.size()));
     }
 
+    // Restores embedding order using the indexes returned by the provider.
     private List<float[]> vectors(JsonNode data, int size) {
         float[][] batch = new float[size][];
         if (!data.isArray() || data.size() != batch.length)
@@ -42,6 +45,7 @@ final class OpenAiCompatibleClient {
         return Arrays.asList(batch);
     }
 
+    // Requests a chat or completion response with usage metadata.
     ModelResponse<String> generate(Generation config, String instructions, String input) {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", config.model());
@@ -65,6 +69,7 @@ final class OpenAiCompatibleClient {
         return new ModelResponse<>(tokens, () -> content(response.path("choices").path(0), completion));
     }
 
+    // Extracts generated text from the selected response format.
     private String content(JsonNode choice, boolean completion) {
         String reason = choice.path("finish_reason").asString("");
         if (!"stop".equals(reason)) throw incomplete(reason);

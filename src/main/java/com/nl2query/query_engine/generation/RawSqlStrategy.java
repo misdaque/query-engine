@@ -25,28 +25,13 @@ record RawSqlStrategy(Profile profile, int budget, SqlValidator validator, JsonM
             MISSING_DATA, MISSING_RELATIONSHIP, UNSUPPORTED_CALCULATION, READ_ONLY or OUT_OF_SCOPE.
             """;
 
+    // Builds a SQL-only prompt for the selected model profile within its budget.
     public Prompt prompt(String question, Context context,
             SqlGenerator.Correction correction, Set<Reason> feedback) {
-        if (question.strip().matches("(?i)(?:(?:show(?: me)?|list|find) )?(?:the )?(?:top|bottom) "
-                + "(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten) [a-z_]+[?.]?"))
-            throw new ApiException(422, "CLARIFICATION_REQUIRED", "MISSING_RANKING_MEASURE",
-                    "Which measure should I rank the records by?");
-        var data = new LinkedHashMap<String, Object>();
-        if (!context.rules().isEmpty()) data.put("businessRules", context.definitions());
-        if (correction != null) data.put("refinement", correction);
-        if (!context.examples().isEmpty()) data.put("exampleTemplates", context.examples());
+        requireRankingMeasure(question);
         String ddl = SchemaDdlBuilder.build(context.access());
-        String metadata = data.isEmpty() ? "" : "\n" + json.writeValueAsString(data);
-        String instructions = RULES;
-        for (var reason : feedback) {
-            String guidance = switch (reason) {
-                case FORMAT, GRAMMAR, BINDING, LITERAL -> "Return one plain SELECT with literal filters only.";
-                case LOOKUP -> "Use IN with a related key and a literal filter in the subquery.";
-                case HAVING -> "Repeat the full aggregate in HAVING and compare it with a number.";
-                default -> reason.guidance;
-            };
-            instructions += "Correct " + reason + ": " + guidance + "\n";
-        }
+        String metadata = promptMetadata(context, correction);
+        String instructions = retryInstructions(feedback);
         String input = profile == Profile.SQLCODER
                 ? "### Task\nGenerate a SQL query to answer [QUESTION]" + question
                         + "[/QUESTION]\n\n### Database Schema\n" + ddl + metadata
@@ -58,6 +43,39 @@ record RawSqlStrategy(Profile profile, int budget, SqlValidator validator, JsonM
         return new Prompt(instructions, input, prefix);
     }
 
+    // Requests clarification for ranking questions that omit the measure.
+    private void requireRankingMeasure(String question) {
+        if (question.strip().matches("(?i)(?:(?:show(?: me)?|list|find) )?(?:the )?(?:top|bottom) "
+                + "(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten) [a-z_]+[?.]?"))
+            throw new ApiException(422, "CLARIFICATION_REQUIRED", "MISSING_RANKING_MEASURE",
+                    "Which measure should I rank the records by?");
+    }
+
+    // Serializes the optional business rules, refinement, and example templates.
+    private String promptMetadata(Context context, SqlGenerator.Correction correction) {
+        var data = new LinkedHashMap<String, Object>();
+        if (!context.rules().isEmpty()) data.put("businessRules", context.definitions());
+        if (correction != null) data.put("refinement", correction);
+        if (!context.examples().isEmpty()) data.put("exampleTemplates", context.examples());
+        return data.isEmpty() ? "" : "\n" + json.writeValueAsString(data);
+    }
+
+    // Adds targeted repair guidance for the SQL candidate failures seen so far.
+    private String retryInstructions(Set<Reason> feedback) {
+        String instructions = RULES;
+        for (var reason : feedback) {
+            String guidance = switch (reason) {
+                case FORMAT, GRAMMAR, BINDING, LITERAL -> "Return one plain SELECT with literal filters only.";
+                case LOOKUP -> "Use IN with a related key and a literal filter in the subquery.";
+                case HAVING -> "Repeat the full aggregate in HAVING and compare it with a number.";
+                default -> reason.guidance;
+            };
+            instructions += "Correct " + reason + ": " + guidance + "\n";
+        }
+        return instructions;
+    }
+
+    // Parses raw SQL and converts its literals into named bindings.
     public SqlGenerator.Candidate parse(String response, Context context) {
         String sql = RawSqlResponseParser.statement(response);
         return new SqlGenerator.Candidate(validator.parameterize(sql, context.access()), null);

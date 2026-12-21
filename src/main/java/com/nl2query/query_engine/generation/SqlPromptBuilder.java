@@ -23,6 +23,7 @@ import java.util.*;
 public class SqlPromptBuilder {
     private final String instructions;
 
+    // Returns the loaded system instructions for SQL generation.
     public String instructions() {
         return instructions;
     }
@@ -30,6 +31,7 @@ public class SqlPromptBuilder {
     private final JsonMapper json;
     private final int budget;
 
+    // Loads the configured system prompt and sets the dynamic input budget.
     public SqlPromptBuilder(JsonMapper json, QueryEngineProperties config) throws IOException {
         this.json = json;
         budget = config.retrieval().maxContextChars();
@@ -38,6 +40,7 @@ public class SqlPromptBuilder {
                         .getContentAsString(StandardCharsets.UTF_8);
     }
 
+    // Serializes the question and selected context within the prompt budget.
     public String input(String question, Context context, SqlGenerator.Correction correction) {
         var access = context.access();
         var data = new LinkedHashMap<String, Object>();

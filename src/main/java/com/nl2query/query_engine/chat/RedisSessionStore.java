@@ -40,6 +40,7 @@ public class RedisSessionStore {
                     """,
                     List.class);
 
+    // Configures Redis session expiry, message limits, and JSON handling.
     public RedisSessionStore(StringRedisTemplate redis, QueryEngineProperties config, JsonMapper json) {
         this.redis = redis;
         this.config = config.session();
@@ -51,12 +52,14 @@ public class RedisSessionStore {
      */
     public record Session(UUID sessionId, long idleTtlSeconds) {}
 
+    // Builds the Redis key suffix scoped to the user and session.
     private String suffix(String user, UUID session) {
         if (user == null || !user.matches("[A-Za-z0-9_-]{1,64}") || session == null)
             throw ApiException.invalid();
         return "{" + user + ":" + session + "}";
     }
 
+    // Creates a session with the configured idle timeout.
     public Session create(String user) {
         UUID id = UUID.randomUUID();
         String key = "session:" + suffix(user, id);
@@ -68,6 +71,7 @@ public class RedisSessionStore {
         }
     }
 
+    // Applies the requested Redis session action and returns its messages.
     List<JsonNode> activity(String user, UUID session, String action, Object message) {
         String key = suffix(user, session);
         List<?> result;

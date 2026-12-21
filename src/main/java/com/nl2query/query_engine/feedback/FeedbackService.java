@@ -32,6 +32,7 @@ public class FeedbackService {
     private final EmbeddingService embeddings;
     private final JsonMapper json;
 
+    // Wires feedback persistence, transaction handling, and indexing dependencies.
     public FeedbackService(
             @Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
             @Qualifier("knowledgeTransactionManager") PlatformTransactionManager manager,
@@ -61,6 +62,7 @@ public class FeedbackService {
             String templateStatus,
             UUID correctedQueryId) {}
 
+    // Loads a user's feedback and any indexed template for the query.
     public State get(UUID queryId, String user) {
         return db
                 .query(
@@ -86,6 +88,7 @@ public class FeedbackService {
                 .orElseThrow(ApiException::missing);
     }
 
+    // Records feedback for a current successful execution and processes eligible indexing.
     public State submit(UUID queryId, String user, int rating, String comment) {
         var record = history.get(queryId, user);
         if (!record.status().equals("SUCCESS") || record.executed() == null)
@@ -98,6 +101,7 @@ public class FeedbackService {
         return result;
     }
 
+    // Locks the execution and records its first rating without changing previous ratings.
     private State register(Execution record, String user, int rating, String comment) {
         UUID id = record.queryId();
         db.queryForObject(
@@ -117,25 +121,40 @@ public class FeedbackService {
         if (state.rating() != rating)
             throw new ApiException(
                     409, "ALREADY_RATED", "Submit a refinement and rate the new execution.");
-        if (inserted == 1) {
-            if (rating == 5)
-                db.update(
-                        """
-                        insert into feedback_index_task(feedback_id,feedback_version,task_type)
-                        select feedback_id,feedback_version,'INDEX_ACCEPTED_QUERY' from query_feedback where feedback_id=?
-                        """,
-                        state.feedbackId());
-            else if (record.templateId() != null)
-                db.update(
-                        "update sql_templates set status='SUSPENDED',updated_at=now() where"
-                            + " template_id=? and status='ACTIVE'",
-                        record.templateId());
-        }
+        if (inserted == 1) applyNewRating(record, state);
         return state;
     }
 
+    // Queues indexing for a new approval or suspends an active template with a lower rating.
+    private void applyNewRating(Execution record, State state) {
+        if (state.rating() == 5)
+            db.update(
+                    """
+                    insert into feedback_index_task(feedback_id,feedback_version,task_type)
+                    select feedback_id,feedback_version,'INDEX_ACCEPTED_QUERY' from query_feedback where feedback_id=?
+                    """,
+                    state.feedbackId());
+        else if (record.templateId() != null)
+            db.update(
+                    "update sql_templates set status='SUSPENDED',updated_at=now() where"
+                        + " template_id=? and status='ACTIVE'",
+                    record.templateId());
+    }
+
+    // Claims a task and indexes its approved query while the claim is current.
     private void index(Execution record, UUID feedback) {
         String owner = UUID.randomUUID().toString();
+        if (!claimTask(feedback, owner)) return;
+        try {
+            String vector = embeddings.question(record.originalQuestion());
+            tx.executeWithoutResult(status -> completeIndexing(record, vector, feedback, owner));
+        } catch (RuntimeException e) {
+            tx.executeWithoutResult(status -> markIndexingFailed(feedback, owner));
+        }
+    }
+
+    // Claims a pending, failed, or expired task with retries still available.
+    private boolean claimTask(UUID feedback, String owner) {
         int claimed =
                 db.update(
                         """
@@ -145,47 +164,46 @@ public class FeedbackService {
                         """,
                         owner,
                         feedback);
-        if (claimed == 0) return;
-        try {
-            String vector = embeddings.question(record.originalQuestion());
-            tx.executeWithoutResult(
-                    status -> {
-                        if (!owns(feedback, owner)) return;
-                        if (!catalog.version().equals(record.version())) throw ApiException.rejected();
-                        validator.validate(record.executed(), catalog.access(record.version()));
-                        publish(record, vector);
-                        db.update(
-                                "update feedback_index_task set"
-                                    + " status='COMPLETED',completed_at=now(),last_error=null,locked_by=null,locked_at=null"
-                                    + " where feedback_id=? and locked_by=?",
-                                feedback,
-                                owner);
-                        db.update(
-                                "update query_feedback set"
-                                    + " processing_status='INDEXED',updated_at=now() where"
-                                    + " feedback_id=?",
-                                feedback);
-                    });
-        } catch (RuntimeException e) {
-            tx.executeWithoutResult(
-                    status -> {
-                        if (!owns(feedback, owner)) return;
-                        db.update(
-                                """
-                                update feedback_index_task set status='FAILED',retry_count=retry_count+1,locked_by=null,locked_at=null,
-                                last_error='Indexing failed' where feedback_id=? and locked_by=?
-                                """,
-                                feedback,
-                                owner);
-                        db.update(
-                                "update query_feedback set"
-                                    + " processing_status='FAILED',updated_at=now() where"
-                                    + " feedback_id=?",
-                                feedback);
-                    });
-        }
+        return claimed != 0;
     }
 
+    // Revalidates the approved query and atomically publishes it with its completed status.
+    private void completeIndexing(Execution record, String vector, UUID feedback, String owner) {
+        if (!owns(feedback, owner)) return;
+        if (!catalog.version().equals(record.version())) throw ApiException.rejected();
+        validator.validate(record.executed(), catalog.access(record.version()));
+        publish(record, vector);
+        db.update(
+                "update feedback_index_task set"
+                    + " status='COMPLETED',completed_at=now(),last_error=null,locked_by=null,locked_at=null"
+                    + " where feedback_id=? and locked_by=?",
+                feedback,
+                owner);
+        db.update(
+                "update query_feedback set"
+                    + " processing_status='INDEXED',updated_at=now() where"
+                    + " feedback_id=?",
+                feedback);
+    }
+
+    // Marks the owned indexing task and feedback as failed and increments the retry count.
+    private void markIndexingFailed(UUID feedback, String owner) {
+        if (!owns(feedback, owner)) return;
+        db.update(
+                """
+                update feedback_index_task set status='FAILED',retry_count=retry_count+1,locked_by=null,locked_at=null,
+                last_error='Indexing failed' where feedback_id=? and locked_by=?
+                """,
+                feedback,
+                owner);
+        db.update(
+                "update query_feedback set"
+                    + " processing_status='FAILED',updated_at=now() where"
+                    + " feedback_id=?",
+                feedback);
+    }
+
+    // Locks and verifies that the indexing task still belongs to the current worker.
     private boolean owns(UUID feedback, String owner) {
         return !db.queryForList(
                         """
@@ -197,34 +215,44 @@ public class FeedbackService {
                 .isEmpty();
     }
 
+    // Publishes the reusable SQL template and its example embedding.
     private void publish(Execution record, String vector) {
+        UUID template = upsertTemplate(record);
+        storeEmbedding(record, vector, template);
+    }
+
+    // Inserts or updates a compatible template and returns its identifier.
+    private UUID upsertTemplate(Execution record) {
         var q = record.executed();
         var v = record.version();
         boolean standalone = record.parentQueryId() == null;
         String signature = json.writeValueAsString(QueryAuditService.reuseSignature(record.parentQueryId()));
         String types = json.writeValueAsString(q.types());
         String state = standalone ? "ACTIVE" : "EXAMPLE_ONLY";
-        UUID template =
-                db.queryForObject(
-                        """
-                        insert into sql_templates(sql_template,query_signature,parameter_schema,schema_version,policy_version,status,acceptance_count)
-                        values (?,cast(? as jsonb),cast(? as jsonb),?,?,?,1)
-                        on conflict(schema_version,policy_version,sql_template) do update
-                        set acceptance_count=sql_templates.acceptance_count+1,updated_at=now(),
-                            status=case when excluded.status='ACTIVE' then 'ACTIVE' else sql_templates.status end,
-                            query_signature=case when excluded.status='ACTIVE' then excluded.query_signature
-                                                 else sql_templates.query_signature end
-                        where sql_templates.status in ('ACTIVE','EXAMPLE_ONLY')
-                          and sql_templates.parameter_schema=excluded.parameter_schema
-                        returning template_id
-                        """,
-                        UUID.class,
-                        q.sql(),
-                        signature,
-                        types,
-                        v.schema(),
-                        v.policy(),
-                        state);
+        return db.queryForObject(
+                """
+                insert into sql_templates(sql_template,query_signature,parameter_schema,schema_version,policy_version,status,acceptance_count)
+                values (?,cast(? as jsonb),cast(? as jsonb),?,?,?,1)
+                on conflict(schema_version,policy_version,sql_template) do update
+                set acceptance_count=sql_templates.acceptance_count+1,updated_at=now(),
+                    status=case when excluded.status='ACTIVE' then 'ACTIVE' else sql_templates.status end,
+                    query_signature=case when excluded.status='ACTIVE' then excluded.query_signature
+                                         else sql_templates.query_signature end
+                where sql_templates.status in ('ACTIVE','EXAMPLE_ONLY')
+                  and sql_templates.parameter_schema=excluded.parameter_schema
+                returning template_id
+                """,
+                UUID.class,
+                q.sql(),
+                signature,
+                types,
+                v.schema(),
+                v.policy(),
+                state);
+    }
+
+    // Associates the approved question, bindings and embedding with its template.
+    private void storeEmbedding(Execution record, String vector, UUID template) {
         db.update(
                 """
                 insert into query_embeddings(template_id,original_question,embedding,original_parameters,embedding_model_version,source_query_id)
@@ -234,8 +262,8 @@ public class FeedbackService {
                 template,
                 record.originalQuestion(),
                 vector,
-                json.writeValueAsString(q.values()),
-                v.model(),
+                json.writeValueAsString(record.executed().values()),
+                record.version().model(),
                 record.queryId());
     }
 }

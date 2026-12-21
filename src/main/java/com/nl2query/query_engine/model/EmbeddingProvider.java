@@ -9,8 +9,10 @@ import java.util.List;
  * in the same order as the request.
  */
 public interface EmbeddingProvider {
+    // Embeds the supplied inputs and reports any measured usage.
     List<float[]> embed(List<String> inputs, TokenUsageRecorder usage);
 
+    // Embeds the supplied inputs without recording usage.
     default List<float[]> embed(List<String> inputs) {
         return embed(inputs, TokenUsageRecorder.NONE);
     }

@@ -26,6 +26,7 @@ public class SqlTemplateCache {
     private final SqlValidator validator;
     private final QueryEngineProperties.Semantic config;
 
+    // Configures the cache with its catalog, validation, and history dependencies.
     public SqlTemplateCache(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
             QueryAuditService history, SqlValidator validator, QueryEngineProperties settings) {
         this.db = db;
@@ -38,10 +39,12 @@ public class SqlTemplateCache {
     public record Hit(UUID templateId, ParameterizedQuery query, Set<String> tables) {}
 
     public record Search(Hit hit, String outcome, Double similarity) {
+        // Creates a search result without a similarity score.
         public Search(Hit hit, String outcome) {
             this(hit, outcome, null);
         }
 
+        // Reports that the cache lookup was disabled.
         public static Search disabled() {
             return new Search(null, "DISABLED");
         }
@@ -49,6 +52,7 @@ public class SqlTemplateCache {
 
     private record Match(UUID template, UUID execution, String owner, String question) {}
 
+    // Searches approved wording and falls back to literal matching when appropriate.
     public Search search(String question, Access access) {
         if (!config.enabled()) return Search.disabled();
         if (!config.exactEnabled()) return new Search(null, "MISS");
@@ -58,6 +62,7 @@ public class SqlTemplateCache {
         return lookup(question, access, null, true);
     }
 
+    // Checks similar candidates for an unambiguous reusable approval.
     public Search searchSimilar(String question, Context context) {
         if (!config.enabled()) return Search.disabled();
         Search best = new Search(null, "MISS");
@@ -74,12 +79,33 @@ public class SqlTemplateCache {
         return best;
     }
 
+    // Finds an approval for one exact wording.
     private Search approved(String question, Access access, String rebindFor) {
         return lookup(question, access, rebindFor, false);
     }
 
+    // Resolves compatible approvals into a reusable hit or a cache outcome.
     private Search lookup(String question, Access access, String rebindFor, boolean matchLiterals) {
-        var v = access.version();
+        var matches = findApprovals(question, access.version(), matchLiterals);
+        if (matches.isEmpty()) return new Search(null, "MISS");
+        if (!matchLiterals && matches.size() > 1) return new Search(null, "AMBIGUOUS");
+        Hit best = null;
+        String previousQuestion = null;
+        for (var match : matches) {
+            // The rows are ordered by question. Multiple distinct approvals for one wording conflict.
+            if (match.question().equals(previousQuestion)) return new Search(null, "AMBIGUOUS");
+            previousQuestion = match.question();
+            var result = restore(match, access, matchLiterals ? question : rebindFor);
+            if (!matchLiterals) return result;
+            if (result.hit() == null) continue;
+            if (best != null && !best.equals(result.hit())) return new Search(null, "AMBIGUOUS");
+            best = result.hit();
+        }
+        return best == null ? new Search(null, "MISS") : new Search(best, "PARAMETER_MATCH");
+    }
+
+    // Loads distinct compatible approvals for exact wording or equivalent literal positions.
+    private List<Match> findApprovals(String question, Version v, boolean matchLiterals) {
         // Identical approvals across users collapse. Distinct SQL or bindings make reuse ambiguous.
         var args = new ArrayList<Object>();
         String predicate;
@@ -107,26 +133,12 @@ public class SqlTemplateCache {
                     and t.query_signature->>'reuse'=?
                 order by h.original_question,t.template_id,h.executed_parameters,h.completed_at desc
                 """.formatted(predicate);
-        var matches = db.query(matchLiterals ? sql : sql + " limit 2",
+        return db.query(matchLiterals ? sql : sql + " limit 2",
                 (rs, i) -> new Match(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
                         rs.getString(3), rs.getString(4)), args.toArray());
-        if (matches.isEmpty()) return new Search(null, "MISS");
-        if (!matchLiterals && matches.size() > 1) return new Search(null, "AMBIGUOUS");
-        Hit best = null;
-        String previousQuestion = null;
-        for (var match : matches) {
-            // The rows are ordered by question. Multiple distinct approvals for one wording conflict.
-            if (match.question().equals(previousQuestion)) return new Search(null, "AMBIGUOUS");
-            previousQuestion = match.question();
-            var result = restore(match, access, matchLiterals ? question : rebindFor);
-            if (!matchLiterals) return result;
-            if (result.hit() == null) continue;
-            if (best != null && !best.equals(result.hit())) return new Search(null, "AMBIGUOUS");
-            best = result.hit();
-        }
-        return best == null ? new Search(null, "MISS") : new Search(best, "PARAMETER_MATCH");
     }
 
+    // Loads the original execution, revalidates it, and rebinds values when needed.
     private Search restore(Match match, Access access, String rebindFor) {
         try {
             var source = history.get(match.execution(), match.owner());
@@ -148,6 +160,7 @@ public class SqlTemplateCache {
         }
     }
 
+    // Checks that a template is active for the requested schema and policy.
     public boolean active(Hit hit, Version version) {
         return db.queryForObject("""
                 select exists(select 1 from sql_templates where template_id=? and status='ACTIVE'

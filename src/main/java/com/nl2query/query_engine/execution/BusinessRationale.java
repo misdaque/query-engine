@@ -16,6 +16,7 @@ public record BusinessRationale(String approach, String why) {
             + "two|three|four|five|six|seven|eight|nine|ten|hundred|billion|"
             + "today|yesterday|tomorrow|last|next|rupees?|dollars?|inr|usd|faster|efficient");
 
+    // Compiles a case-insensitive pattern with word boundaries.
     private static Pattern words(String expression) {
         return Pattern.compile("\\b(?:" + expression + ")\\b", Pattern.CASE_INSENSITIVE);
     }
@@ -39,11 +40,13 @@ public record BusinessRationale(String approach, String why) {
         final Pattern pattern;
         final Set<String> alternatives;
 
+        // Associates a phrase with the query approaches that can support it.
         Claim(String expression, String... alternatives) {
             this.pattern = words(expression);
             this.alternatives = Set.of(alternatives);
         }
 
+        // Checks whether a model claim contradicts the validated query approach.
         boolean contradicts(String text, Set<String> approaches) {
             return pattern.matcher(text).find() && !approaches.contains(name())
                     && alternatives.stream().noneMatch(approaches::contains);
@@ -66,6 +69,7 @@ public record BusinessRationale(String approach, String why) {
         return false;
     }
 
+    // Screens rationale wording against the validated query and returns text that passes.
     static String check(BusinessRationale rationale, Set<String> approaches, Set<String> labels,
             Set<String> verifiedPhrases) {
         if (rationale == null || !approaches.contains(rationale.approach())
