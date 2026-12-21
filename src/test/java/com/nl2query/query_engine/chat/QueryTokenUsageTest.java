@@ -82,7 +82,7 @@ class QueryTokenUsageTest {
         when(executor.execute(any())).thenReturn(new QueryExecutor.Result(List.of("student_name"), List.of(), false));
         chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
                 new EmbeddingService(config, providers.embeddingProvider(config)), cache, retrieval,
-                new LlmSqlGenerator(new StructuredSqlStrategy(prompts), providers.sqlGenerationProvider(config)),
+                new LlmSqlGenerator(new StructuredSqlStrategy(prompts, new SqlValidator()), providers.sqlGenerationProvider(config)),
                 new SqlValidator(), executor, explanation, config);
     }
 
