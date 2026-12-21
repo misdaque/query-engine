@@ -394,7 +394,7 @@ Bind `score` as NUMERIC. The validator permits `HAVING` after `GROUP BY` with su
 
 ### Query logs and rejection messages
 
-Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. These events omit question text, result rows, parameter values, rejected SQL and model responses. The separate `query_history` audit still stores questions and successful bindings for replay.
+Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. When the application rejects generated SQL, a WARN event includes the query ID, stage, attempt, reason code, guidance and generated SQL. SQL literals appear in this log. For SQL-only profiles, a format rejection logs the attempted SQL response. Structured parameter values and result rows are omitted. The separate `query_history` audit still stores questions and successful bindings for replay.
 
 For a refusal, the structured model can send a `reason` field and SQL-only models can return a code after `REJECTED`. The application maps `MISSING_DATA`, `MISSING_RELATIONSHIP`, `UNSUPPORTED_CALCULATION`, `READ_ONLY` and `OUT_OF_SCOPE` to guidance in chat. If the reason is absent or unknown, chat explains that the model declined without a specific reason.
 

@@ -420,13 +420,20 @@ public class ChatOrchestrator {
             trace.stage = "GENERATION";
             trace.attempts = attempt;
             diagnostics.put("generationAttempts", attempt);
+            SqlGenerator.Candidate candidate = null;
             try {
-                var candidate = timed(diagnostics, "generationMs",
+                candidate = timed(diagnostics, "generationMs",
                         () -> generator.generate(question, context, correction, feedback,
                                 trace.usage.recorder(Operation.SQL_GENERATION)));
                 return execute(question, candidate, context.access().version(), context.access().columns().keySet(),
                         diagnostics, trace);
             } catch (SqlCandidateException failure) {
+                String sql = candidate == null ? failure.generatedSql() : candidate.generatedSql();
+                if (sql != null) {
+                    log.warn("Generated query rejected queryId={} stage={} attempt={} reason={} detail={} sql={}",
+                            trace.queryId, trace.stage, attempt, failure.reasonCode, failure.reason.guidance,
+                            sql.replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]", " "));
+                }
                 trace.failures.add(failure.reason.name());
                 if (failure.reason == SqlCandidateException.Reason.CALCULATION
                         || attempt > MAX_GENERATION_RETRIES) throw failure;

@@ -47,7 +47,7 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
                     yield normalized.scale() < 0 ? normalized.setScale(0) : normalized;
                 }
                 case "BIGINT" -> new BigDecimal(((Number) value).toString()).longValueExact();
-                case "UUID" -> UUID.fromString((String) value);
+                case "UUID" -> value instanceof UUID uuid ? uuid : UUID.fromString((String) value);
                 case "INTEGER" -> new BigDecimal(((Number) value).toString()).intValueExact();
                 case "VARCHAR" -> (String) value;
                 case "BOOLEAN" -> (Boolean) value;

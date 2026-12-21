@@ -14,8 +14,15 @@ import java.util.Set;
  * correction into a parameterized query for validation.
  */
 public interface SqlGenerator {
-    record Candidate(ParameterizedQuery query, BusinessRationale rationale, GenerationConfidence confidence) {
-        public Candidate(ParameterizedQuery query, BusinessRationale rationale) { this(query, rationale, null); }
+    record Candidate(ParameterizedQuery query, BusinessRationale rationale, String generatedSql,
+            GenerationConfidence confidence) {
+        public Candidate(ParameterizedQuery query, BusinessRationale rationale) {
+            this(query, rationale, query.sql(), null);
+        }
+
+        public Candidate(ParameterizedQuery query, BusinessRationale rationale, String generatedSql) {
+            this(query, rationale, generatedSql, null);
+        }
     }
 
     /**

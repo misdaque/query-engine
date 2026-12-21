@@ -15,6 +15,11 @@ final class LiteralBindings {
     private final Map<String, Object> values = new LinkedHashMap<>();
     private final Map<String, String> types = new LinkedHashMap<>();
 
+    LiteralBindings(ParameterizedQuery supplied) {
+        values.putAll(supplied.values());
+        types.putAll(supplied.types());
+    }
+
     // Apply qualifiers only after comparing the complete original statement with the grammar.
     private final Map<Column, Table> qualifiers = new IdentityHashMap<>();
 

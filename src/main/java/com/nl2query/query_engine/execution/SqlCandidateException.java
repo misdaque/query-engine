@@ -47,6 +47,16 @@ public final class SqlCandidateException extends ApiException {
     }
 
     public final Reason reason;
+    private String generatedSql;
+
+    public SqlCandidateException withGeneratedSql(String sql) {
+        generatedSql = sql;
+        return this;
+    }
+
+    public String generatedSql() {
+        return generatedSql;
+    }
 
     // Preserve FORMAT retry handling, including the SQLCoder completion prefix.
     public static SqlCandidateException emptyResponse() {

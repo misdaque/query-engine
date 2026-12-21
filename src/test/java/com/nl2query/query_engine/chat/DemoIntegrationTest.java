@@ -549,7 +549,8 @@ class DemoIntegrationTest {
     private void checkStudentQueryCorrection() throws Exception {
         String lookup = "SELECT student_name FROM academic.student WHERE department_id IN"
                 + " (SELECT department_id FROM academic.department WHERE department_name = :dept)";
-        String invalid = success(lookup.replace(":dept", "'CS'"), List.of());
+        String invalid = success(lookup.replace(":dept", "'CS'"), List.of(Map.of(
+                "name", "dept", "type", "VARCHAR", "value", "Computer Science")));
         String valid = success(lookup, List.of(Map.of(
                 "name", "dept", "type", "VARCHAR", "value", "Computer Science")));
         clearInvocations(provider);
@@ -565,7 +566,7 @@ class DemoIntegrationTest {
         assertThat(answer.at("/diagnostics/tokenUsage/generation/totalTokens").asInt()).isEqualTo(400);
         assertThat(answer.get("rows").toString()).contains("Test A", "Test B").doesNotContain("Test C");
         verify(provider, times(4)).generate(anyString(), anyString(), any());
-        verify(provider, times(3)).generate(contains("Hardcoded string literals"), anyString(), any());
+        verify(provider, times(3)).generate(contains("Supply exactly the referenced names"), anyString(), any());
 
         // A scalar lookup that returns two student IDs must be corrected to IN.
         String multiple = "SELECT marks_id FROM academic.marks WHERE student_id ="

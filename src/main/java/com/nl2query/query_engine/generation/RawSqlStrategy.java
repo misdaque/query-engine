@@ -3,6 +3,7 @@ package com.nl2query.query_engine.generation;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties.Profile;
 import com.nl2query.query_engine.execution.*;
+import com.nl2query.query_engine.execution.SqlCandidateException;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 
@@ -77,7 +78,12 @@ record RawSqlStrategy(Profile profile, int budget, SqlValidator validator, JsonM
 
     // Parses raw SQL and converts its literals into named bindings.
     public SqlGenerator.Candidate parse(String response, Context context) {
-        String sql = RawSqlResponseParser.statement(response);
-        return new SqlGenerator.Candidate(validator.parameterize(sql, context.access()), null);
+        String sql = response;
+        try {
+            sql = RawSqlResponseParser.statement(response);
+            return new SqlGenerator.Candidate(validator.parameterize(sql, context.access()), null, sql);
+        } catch (SqlCandidateException failure) {
+            throw failure.withGeneratedSql(sql);
+        }
     }
 }

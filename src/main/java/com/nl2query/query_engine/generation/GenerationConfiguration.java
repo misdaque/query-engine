@@ -17,7 +17,7 @@ class GenerationConfiguration {
             SqlValidator validator, JsonMapper json) {
         var profile = settings.generation().profile();
         return switch (profile) {
-            case STRUCTURED_JSON -> new StructuredSqlStrategy(prompts);
+            case STRUCTURED_JSON -> new StructuredSqlStrategy(prompts, validator);
             case GENERIC_SQL, SQLCODER -> new RawSqlStrategy(profile, settings.retrieval().maxContextChars(),
                     validator, json);
         };

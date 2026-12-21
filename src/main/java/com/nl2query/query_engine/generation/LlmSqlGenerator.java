@@ -30,6 +30,6 @@ public class LlmSqlGenerator implements SqlGenerator {
         String response = output.content();
         if (response == null || response.isBlank()) throw SqlCandidateException.emptyResponse();
         var candidate = strategy.parse(prompt.complete(response), context);
-        return new Candidate(candidate.query(), candidate.rationale(), output.confidence());
+        return new Candidate(candidate.query(), candidate.rationale(), candidate.generatedSql(), output.confidence());
     }
 }
