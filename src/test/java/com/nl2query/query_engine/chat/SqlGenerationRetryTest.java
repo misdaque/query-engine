@@ -66,12 +66,64 @@ class SqlGenerationRetryTest {
         when(cache.searchSimilar(eq(QUESTION), any()))
                 .thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         var prompts = mock(SqlPromptBuilder.class);
+        when(prompts.input(eq(QUESTION), any(), isNull(), any())).thenReturn(QUESTION);
         when(prompts.instructions()).thenReturn("rules");
         when(prompts.input(eq(QUESTION), any(), isNull())).thenReturn(QUESTION);
         when(rationales.rationale(anyString(), any(), any(), any())).thenAnswer(call -> call.getArgument(2));
         chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
                 embeddings, cache, retrieval, new LlmSqlGenerator(new StructuredSqlStrategy(prompts, new SqlValidator()), provider),
                 new SqlValidator(), executor, rationales, settings);
+    }
+
+    @Test
+    void refinementRepairsOnlyTheMismatchedThresholdAndExecutesOnce() throws Exception {
+        var parent = UUID.randomUUID();
+        String sql = "SELECT department_id FROM academic.student GROUP BY department_id"
+                + " HAVING COUNT(*) >= :minimum AND COUNT(student_name) >= :named";
+        var original = new ParameterizedQuery(sql, Map.of("minimum", 3, "named", 10),
+                Map.of("minimum", "BIGINT", "named", "BIGINT"));
+        var prior = mock(QueryAuditService.Execution.class);
+        when(prior.status()).thenReturn("SUCCESS");
+        when(prior.executed()).thenReturn(original);
+        when(prior.originalQuestion()).thenReturn("Group by department");
+        when(history.begin(any(), any(), any(), eq(parent), any())).thenReturn(UUID.randomUUID());
+        when(history.get(parent, "user")).thenReturn(prior);
+        var catalog = mock(SchemaCatalogRepository.class);
+        var version = new SchemaCatalogRepository.Version(1, 1, "test");
+        var access = new SchemaCatalogRepository.Access(version,
+                Map.of("academic.student", Map.of("department_id", "int4", "student_name", "text")),
+                List.of(), Map.of());
+        when(catalog.version()).thenReturn(version);
+        when(catalog.access(version)).thenReturn(access);
+        when(settings.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000, 6));
+        when(settings.generation()).thenReturn(mock(QueryEngineProperties.Generation.class));
+        var embeddings = mock(EmbeddingService.class);
+        when(embeddings.lookup(anyString(), any())).thenReturn(new EmbeddingService.QuestionEmbedding("vector", false));
+        when(retrieval.retrieve(anyString(), eq("vector"), eq(access), eq(false)))
+                .thenReturn(new QueryContextRetriever.Context(access, List.of(), List.of()));
+        var json = new tools.jackson.databind.json.JsonMapper();
+        var validator = new SqlValidator();
+        var model = new LlmSqlGenerator(new StructuredSqlStrategy(new SqlPromptBuilder(json, settings), validator), provider);
+        var service = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
+                embeddings, cache, retrieval, model, validator, executor, rationales, settings);
+        String response = """
+                {"status":"SUCCESS","sql":"%s","clarification":null,"parameters":[
+                  {"name":"minimum","type":"INTEGER","value":2},{"name":"named","type":"BIGINT","value":10}]}
+                """.formatted(sql);
+        when(provider.generate(anyString(), anyString(), any())).thenReturn(response, response.replace("INTEGER","BIGINT"));
+        when(executor.execute(any())).thenReturn(new QueryExecutor.Result(List.of("department_id"), List.of(), false));
+        var result = service.ask("user", UUID.randomUUID(), "Change the minimum to two", parent, false);
+        var inputs = ArgumentCaptor.forClass(String.class);
+        verify(provider, times(2)).generate(anyString(), inputs.capture(), any());
+        var initial = json.readTree(inputs.getAllValues().getFirst());
+        assertThat(initial.at("/refinement/previousParameterTypes/minimum").asString()).isEqualTo("BIGINT");
+        assertThat(initial.has("bindingIssue")).isFalse();
+        var retry = json.readTree(inputs.getValue());
+        assertThat(retry.at("/bindingIssue/parameter").asString()).isEqualTo("minimum");
+        assertThat(retry.at("/bindingIssue/expectedType").asString()).isEqualTo("BIGINT");
+        assertThat(result.parameters()).containsExactlyInAnyOrderEntriesOf(Map.of("minimum", 2L, "named", 10L));
+        assertThat(result.diagnostics().get("bindingIssues").toString()).contains("TYPE_MISMATCH", "attempt=1");
+        verify(executor).execute(any());
     }
 
     @AfterEach
@@ -191,7 +243,7 @@ class SqlGenerationRetryTest {
         assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
                 .filteredOn(line -> line.startsWith("Generated query rejected")).hasSize(3)
                 .allSatisfy(line -> assertThat(line).contains("reason=BINDING", "Supply exactly the referenced names",
-                        "sql=SELECT student_name FROM academic.student WHERE student_name = 'private-value'"));
+                        "UNUSED_PARAMETER", "parameter=name").doesNotContain("private-value", "sql="));
         assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
                 .last().asString().contains("stage=GENERATION", "reason=BINDING", "attempts=4");
         verifyNoInteractions(executor);

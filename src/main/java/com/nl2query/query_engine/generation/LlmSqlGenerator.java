@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.execution.SqlCandidateException;
 import com.nl2query.query_engine.model.SqlGenerationProvider;
@@ -22,10 +23,15 @@ public class LlmSqlGenerator implements SqlGenerator {
         this.provider = provider;
     }
 
+    public Candidate generate(String question, Context context, Correction correction,
+            Set<Reason> feedback, TokenUsageRecorder usage) {
+        return generate(question, context, correction, feedback, usage, null);
+    }
+
     // Builds a prompt, requests generation, and parses the candidate.
     public Candidate generate(String question, Context context,
-            SqlGenerator.Correction correction, Set<Reason> feedback, TokenUsageRecorder usage) {
-        var prompt = strategy.prompt(question, context, correction, feedback);
+            SqlGenerator.Correction correction, Set<Reason> feedback, TokenUsageRecorder usage, BindingIssue issue) {
+        var prompt = strategy.prompt(question, context, correction, feedback, issue);
         String response = provider.generate(prompt.instructions(), prompt.input() + prompt.prefix(), usage);
         if (response == null || response.isBlank()) throw SqlCandidateException.emptyResponse();
         return strategy.parse(prompt.complete(response), context);

@@ -44,6 +44,7 @@ public final class SemanticQueryMatcher {
     // Attempts to reuse a validated template with bindings from the incoming question.
     public static Optional<ParameterizedQuery> rebind(
             String approved, String incoming, SqlValidator.ValidatedQuery validated, UnitLookup units) {
+        if (validated.staged()) return Optional.empty();
         var query = validated.query();
         String original = normalize(approved);
         String current = normalize(incoming);

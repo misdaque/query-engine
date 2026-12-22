@@ -2,6 +2,9 @@ package com.nl2query.query_engine.execution;
 
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.common.BindingIssue;
+import com.nl2query.query_engine.common.BindingIssue.Clause;
+import com.nl2query.query_engine.common.BindingIssue.Kind;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 
 import net.sf.jsqlparser.JSQLParserException;
@@ -10,6 +13,7 @@ import net.sf.jsqlparser.expression.operators.arithmetic.*;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.relational.EqualsTo;
 import net.sf.jsqlparser.expression.operators.relational.InExpression;
+import net.sf.jsqlparser.expression.operators.relational.IsNullExpression;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.*;
 import net.sf.jsqlparser.statement.select.*;
@@ -25,6 +29,16 @@ import java.util.*;
  */
 @Component
 public class SqlValidator {
+    public String generationQuestion(String question, Access access) {
+        var plan = StagedQuery.requested(question);
+        return plan == null ? question : plan.inputQuestion(question, access);
+    }
+
+    public String stageInstructions(String question) {
+        var plan = StagedQuery.requested(question);
+        return plan == null ? "" : plan.instructions(question);
+    }
+
     /**
      * Wraps a query that passed SQL validation. Only SqlValidator can create this input to
      * QueryExecutor.
@@ -38,13 +52,36 @@ public class SqlValidator {
         final Map<Column, String> resolved;
         final Access access;
         private final Set<String> tables;
+        final Set<String> enumParameters;
+        private final Set<Repair> repairs;
+        final StagedQuery stage;
+
+        public boolean staged() { return stage != null; }
+
+        private ValidatedQuery(ValidatedQuery base, StagedQuery stage) {
+            this.stage = stage;
+            query = stage.compile(base);
+            select = base.select;
+            resolved = base.resolved;
+            access = base.access;
+            tables = base.tables;
+            enumParameters = base.enumParameters;
+            repairs = base.repairs;
+        }
+
+        public boolean coverageRepaired() { return repairs.contains(Repair.COVERAGE); }
+        public boolean completedEntityKey() { return repairs.contains(Repair.IDENTITY); }
+        public boolean preservedZeroGroups() { return repairs.contains(Repair.ZERO_GROUPS); }
 
         // Returns the physical tables referenced by the validated statement.
         public Set<String> tables() { return tables; }
 
         // Captures the verified statement, bindings, and table access for execution.
-        private ValidatedQuery(Check check, PlainSelect select) {
-            this.query = check.query;
+        private ValidatedQuery(Check check, PlainSelect select, Set<Repair> repairs) {
+            stage = null;
+            this.repairs = Set.copyOf(repairs);
+            this.query = check.canonicalQuery();
+            this.enumParameters = Set.copyOf(check.enumParameters);
             this.select = select;
             this.resolved = Collections.unmodifiableMap(check.resolved);
             this.access = check.access;
@@ -52,21 +89,78 @@ public class SqlValidator {
         }
 
         // Returns the immutable query and bindings to the execution package.
-        ParameterizedQuery query() {
+        public ParameterizedQuery query() {
             return query;
         }
     }
 
-    // Parses and validates a parameterized SELECT against the supplied access.
+    private enum Repair { COVERAGE, IDENTITY, ZERO_GROUPS }
+
+    // Reparse every edit under the same access, with further repairs disabled.
+    public ValidatedQuery validateForQuestion(ParameterizedQuery query, Access access, String question) {
+        var plan = StagedQuery.requested(question);
+        if (query.sql().startsWith(StagedQuery.PREFIX)) {
+            var checked = validate(query, access);
+            if (!checked.stage.equals(plan)) throw new SqlCandidateException(Reason.GRAMMAR);
+            return checked;
+        }
+        var base = validateBase(query, access, question);
+        // Staged inputs have a fixed layout. Their outer SELECT exposes the entity key.
+        if (plan != null) return new ValidatedQuery(base, plan);
+        if (!EntityGrouping.projectGroupedKeys(base)) return base;
+        var repairs = EnumSet.noneOf(Repair.class);
+        repairs.addAll(base.repairs);
+        repairs.add(Repair.IDENTITY);
+        var original = base.query();
+        return validate(new ParameterizedQuery(base.select.toString(), original.values(), original.types()),
+                access, null, repairs);
+    }
+
+    private ValidatedQuery validateBase(ParameterizedQuery query, Access access, String question) {
+        var repairs = EnumSet.noneOf(Repair.class);
+        var checked = validate(query, access, question, repairs);
+        if (ZeroGroupFilter.move(checked, question)) repairs.add(Repair.ZERO_GROUPS);
+        var missing = EntityGrouping.missingKeys(checked, question);
+        if (!missing.isEmpty()) repairs.add(Repair.IDENTITY);
+        if (checked.repairs.equals(repairs)) return checked;
+        missing.forEach(checked.select.getGroupBy()::addGroupByExpression);
+        return validate(new ParameterizedQuery(checked.select.toString(), query.values(), query.types()),
+                access, null, repairs);
+    }
+
     public ValidatedQuery validate(ParameterizedQuery query, Access access) {
+        if (query.sql().startsWith(StagedQuery.PREFIX)) {
+            var stored = StagedQuery.unpack(query);
+            var base = validate(stored.input(), access, null, Set.of());
+            var checked = new ValidatedQuery(base, stored.plan());
+            if (!checked.query().sql().equals(query.sql())) throw new SqlCandidateException(Reason.GRAMMAR);
+            return checked;
+        }
+        return validate(query, access, null, Set.of());
+    }
+
+    private ValidatedQuery validate(ParameterizedQuery query, Access access, String question,
+            Set<Repair> repairs) {
         String sql = query.sql();
         checkTemplateSyntax(sql);
         try {
             var select = parseSelect(sql);
             var check = new Check(access, query, null);
             check.verify(select);
-            return new ValidatedQuery(check, select);
-        } catch (SqlCandidateException e) {
+            if (!check.coverageJoins.isEmpty()) {
+                if (question == null || check.coverageJoins.size() != 1
+                        || !CoverageJoin.canPreserveParent(question, select, check.coverageJoins.getFirst(),
+                                check.resolved, access))
+                    throw new SqlCandidateException(Reason.COVERAGE);
+                var join = check.coverageJoins.getFirst();
+                join.setInner(false);
+                join.setLeft(true);
+                repairs.add(Repair.COVERAGE);
+                return validate(new ParameterizedQuery(select.toString(), query.values(), query.types()),
+                        access, null, repairs);
+            }
+            return new ValidatedQuery(check, select, repairs);
+        } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
             throw new SqlCandidateException(Reason.GRAMMAR);
@@ -96,6 +190,8 @@ public class SqlValidator {
             var bindings = new LiteralBindings(original);
             new Check(access, original, bindings).verify(select);
             return bindings.query(select);
+        } catch (ParameterizedQuery.InvalidBinding e) {
+            throw new SqlCandidateException(Reason.BINDING).withBindingIssue(e.issue);
         } catch (SqlCandidateException e) {
             throw e;
         } catch (ApiException e) {
@@ -106,9 +202,10 @@ public class SqlValidator {
     }
 
     // Checks the allowed characters and input limits for a parameterized template.
-    private static void checkTemplateSyntax(String sql) {
+    private void checkTemplateSyntax(String sql) {
         if (sql.contains("'")) throw new SqlCandidateException(Reason.LITERAL);
-        if (!sql.matches("[a-zA-Z0-9_.,:()*/=<>! \\n\\r\\t]+")
+        if (sql.contains("--")
+                || !sql.matches("[-+a-zA-Z0-9_.,:()*/=<>! \\n\\r\\t]+")
                 || sql.contains("/*")
                 || sql.contains("*/")
                 || sql.chars().filter(c -> c == '(').count() > 24
@@ -137,20 +234,61 @@ public class SqlValidator {
      * Tracks table aliases, output labels, and parameter names for one statement. Reconstructing
      * the supported SQL exposes any unhandled clauses or extra tokens.
      */
-    private static class Check {
+    static final class Check {
+        final AggregateExpressions expressions;
         final Access access;
         final ParameterizedQuery query;
         final Set<String> referencedTables = new HashSet<>();
         final Map<String, String> tables = new HashMap<>();
         final Set<String> aliases = new HashSet<>();
+        final Map<Set<String>, Join> innerEqualities = new HashMap<>();
+        final List<Join> coverageJoins = new ArrayList<>();
         final Map<Column, String> resolved = new IdentityHashMap<>();
         final Set<String> slots = new HashSet<>(), labels = new HashSet<>();
+
+        record StringUse(Field field, boolean equality) {}
+        final Map<String, List<StringUse>> stringUses = new HashMap<>();
+        final Set<String> enumParameters = new HashSet<>();
+
+        // Resolve only after all syntax, access, join and binding checks pass.
+        ParameterizedQuery canonicalQuery() {
+            var values = new HashMap<>(query.values());
+            stringUses.forEach((name, uses) -> {
+                String input = (String) query.values().get(name);
+                var resolutions = new HashSet<String>();
+                for (var use : uses) {
+                    var field = use.field();
+                    var domain = access.categories().get(field.table() + "." + field.name());
+                    if (domain == null || (!domain.nativeEnum() && !use.equality())) {
+                        resolutions.add(input);
+                        continue;
+                    }
+                    if (domain.nativeEnum()) enumParameters.add(name);
+                    resolutions.add(domain.resolve(input).orElseThrow(() -> new ApiException(
+                            422, "CLARIFICATION_REQUIRED", "CATEGORY_VALUE",
+                            "Which exact value should I use for " + access.label(field.table() + "." + field.name()) + "?")));
+                }
+                if (resolutions.size() != 1)
+                    throw new SqlCandidateException(Reason.BINDING).withBindingIssue(
+                            BindingIssue.declaration(Kind.CONFLICTING_USES, name, "VARCHAR"));
+                values.put(name, resolutions.iterator().next());
+            });
+            return values.equals(query.values()) ? query : new ParameterizedQuery(query.sql(), values, query.types());
+        }
+
+        void trackValue(BinaryExpression comparison, Field field, String type) {
+            if (literals == null && type.equals("VARCHAR")
+                    && comparison.getRightExpression() instanceof JdbcNamedParameter param)
+                stringUses.computeIfAbsent(param.getName(), ignored -> new ArrayList<>()).add(
+                        new StringUse(field, Set.of("=", "<>").contains(comparison.getStringExpression())));
+        }
 
         final LiteralBindings literals;
         boolean simpleProjection;
 
         // Starts statement validation with an optional raw-literal binding collector.
         Check(Access access, ParameterizedQuery query, LiteralBindings literals) {
+            expressions = new AggregateExpressions(this);
             this.literals = literals;
             this.access = access;
             this.query = query;
@@ -226,6 +364,8 @@ public class SqlValidator {
             if (previous.contains(a.table()) == previous.contains(b.table()))
                 throw new SqlCandidateException(Reason.LINK);
             requireLink(a, b);
+            if (!join.isLeft())
+                innerEqualities.put(Set.of(a.table() + "." + a.name(), b.table() + "." + b.name()), join);
             String kind = join.isLeft() ? " LEFT" : join.isInner() ? " INNER" : "";
             return kind + " JOIN " + right + " ON " + a.sql() + " = " + b.sql();
         }
@@ -251,27 +391,50 @@ public class SqlValidator {
             Field key = inner.field(select.getSelectItem(0).getExpression());
             requireLink(outer, key);
             String filter = inner.condition(select.getWhere(), false);
+            // A lookup must still contain a parameterized filter after literal normalization.
+            if (literals == null && inner.slots.isEmpty()) throw new SqlCandidateException(Reason.LOOKUP);
             referencedTables.addAll(inner.referencedTables);
             slots.addAll(inner.slots);
+            inner.stringUses.forEach((name, uses) ->
+                    stringUses.computeIfAbsent(name, ignored -> new ArrayList<>()).addAll(uses));
             resolved.putAll(inner.resolved);
             return outer.sql() + operator + "(SELECT " + key.sql() + " FROM " + table
                     + " WHERE " + filter + ")";
         }
 
         // Validates a named parameter against the expected SQL type.
-        String parameter(Expression expression, String type) {
-            if (!(expression instanceof JdbcNamedParameter param)) throw new SqlCandidateException(Reason.BINDING);
+        String parameter(Expression expression, String type, Clause clause, String aggregate) {
+            if (!(expression instanceof JdbcNamedParameter param))
+                throw bindingFailure(Kind.EXPECTED_VALUE, clause, null, aggregate, type);
             String name = identifier(param.getName());
-            if (!type.equals(query.types().get(name))) throw new SqlCandidateException(Reason.BINDING);
+            if (!query.types().containsKey(name))
+                throw bindingFailure(Kind.MISSING_PARAMETER, clause, name, aggregate, type);
+            if (!type.equals(query.types().get(name)))
+                throw bindingFailure(Kind.TYPE_MISMATCH, clause, name, aggregate, type);
             slots.add(name);
             return ":" + name;
         }
 
+        SqlCandidateException bindingFailure(Kind kind, Clause clause, String name, String aggregate, String type) {
+            return new SqlCandidateException(Reason.BINDING).withBindingIssue(new BindingIssue(
+                    kind, clause, name, aggregate, type, name == null ? null : query.types().get(name)));
+        }
+
         // Validates or binds the right-hand value of a comparison.
-        String comparisonValue(BinaryExpression comparison, String type, String name) {
+        String comparisonValue(BinaryExpression comparison, String type, String name, String aggregate, Clause clause) {
             var value = comparison.getRightExpression();
-            if (literals == null || value instanceof JdbcNamedParameter) return parameter(value, type);
-            comparison.setRightExpression(literals.bind(value, type, name));
+            if (literals == null || value instanceof JdbcNamedParameter)
+                return parameter(value, type, clause, aggregate);
+            try {
+                Expression literal = value;
+                if (type.equals("DATE") && value instanceof DateTimeLiteralExpression date
+                        && date.getType() == DateTimeLiteralExpression.DateTime.DATE
+                        && date.getValue().matches("'[0-9]{4}-[0-9]{2}-[0-9]{2}'"))
+                    literal = new StringValue(date.getValue());
+                comparison.setRightExpression(literals.bind(literal, type, name, clause, aggregate));
+            } catch (SqlCandidateException failure) {
+                throw failure.withBindingIssue(new BindingIssue(Kind.EXPECTED_VALUE, clause, null, aggregate, type, null));
+            }
             // Reconstruct the input for the grammar comparison, never for JDBC.
             return value.toString();
         }
@@ -281,6 +444,9 @@ public class SqlValidator {
             if (!(expr instanceof BinaryExpression comparison)
                     || !Set.of("=", "<>", "<", "<=", ">", ">=")
                             .contains(comparison.getStringExpression())) throw new SqlCandidateException(failure);
+            if (failure == Reason.HAVING
+                    && (AggregateExpressions.extended(comparison.getLeftExpression())
+                        || AggregateExpressions.extended(comparison.getRightExpression()))) return comparison;
             rejectArithmetic(comparison.getLeftExpression());
             rejectArithmetic(comparison.getRightExpression());
             return comparison;
@@ -295,10 +461,17 @@ public class SqlValidator {
 
         // Validates filters and any related-record lookup allowed in the current scope.
         String condition(Expression expr, boolean allowLookup) {
+            return condition(expr, allowLookup, Clause.WHERE);
+        }
+
+        String condition(Expression expr, boolean allowLookup, Clause clause) {
             if (expr instanceof AndExpression and)
-                return condition(and.getLeftExpression(), allowLookup)
+                return condition(and.getLeftExpression(), allowLookup, clause)
                         + " AND "
-                        + condition(and.getRightExpression(), allowLookup);
+                        + condition(and.getRightExpression(), allowLookup, clause);
+            if (expr instanceof IsNullExpression test) {
+                return field(test.getLeftExpression()).sql() + (test.isNot() ? " IS NOT NULL" : " IS NULL");
+            }
             if (expr instanceof InExpression in) {
                 if (!allowLookup || in.isNot()) throw new SqlCandidateException(Reason.LOOKUP);
                 return lookup(field(in.getLeftExpression()), " IN ", in.getRightExpression());
@@ -312,12 +485,20 @@ public class SqlValidator {
                     throw new SqlCandidateException(Reason.LOOKUP);
                 return lookup(c, " = ", sub);
             }
+            String type = fieldType(c);
+            // Lookup predicates retain their narrower literal grammar.
+            if (!allowLookup && clause == Clause.WHERE
+                    && comparison.getRightExpression() instanceof DateTimeLiteralExpression)
+                throw bindingFailure(Kind.EXPECTED_VALUE, clause, c.name(), null, type);
+            trackValue(comparison, c, type);
             return c.sql() + " " + comparison.getStringExpression() + " "
-                    + comparisonValue(comparison, fieldType(c), c.name());
+                    + comparisonValue(comparison, type, c.name(), null, clause);
         }
 
         // Maps a catalog column type to the corresponding parameter type.
         String fieldType(Field c) {
+            var domain = access.categories().get(c.table() + "." + c.name());
+            if (domain != null && domain.nativeEnum()) return "VARCHAR";
             return switch (access.columns().get(c.table()).get(c.name())) {
                 case "numeric" -> "NUMERIC";
                 case "int2", "int4" -> "INTEGER";
@@ -337,22 +518,69 @@ public class SqlValidator {
                 return having(and.getLeftExpression()) + " AND " + having(and.getRightExpression());
             var comparison = comparison(expr, Reason.HAVING);
             var left = comparison.getLeftExpression();
+            var rhs = comparison.getRightExpression();
+            if (AggregateExpressions.extended(left) || AggregateExpressions.extended(rhs)) {
+                var measure = expressions.measure(left);
+                String prefix = measure.sql() + " " + comparison.getStringExpression() + " ";
+                if (rhs instanceof Function || AggregateExpressions.extended(rhs))
+                    return prefix + expressions.measure(rhs).sql();
+                return prefix + comparisonValue(comparison, measure.type(), "threshold", measure.operation(), Clause.HAVING);
+            }
             if (!(left instanceof Function fn))
                 throw new SqlCandidateException(Reason.HAVING);
             String aggregate = projection(left);
             String type = aggregateType(fn);
-            return aggregate + " " + comparison.getStringExpression() + " "
-                    + comparisonValue(comparison, type, "threshold");
+            String prefix = aggregate + " " + comparison.getStringExpression() + " ";
+            if (comparison.getRightExpression() instanceof Function other) {
+                String right = projection(other);
+                if (!compatibleAggregates(fn, type, other, aggregateType(other)))
+                    throw new SqlCandidateException(Reason.HAVING);
+                // An inner join already makes its two endpoints equal on every row.
+                // Comparing their distinct counts cannot detect missing matches.
+                if (comparison instanceof EqualsTo && fn.isDistinct() && other.isDistinct()) {
+                    String first = resolved.get(fn.getParameters().get(0));
+                    String second = resolved.get(other.getParameters().get(0));
+                    if (!first.equals(second)) {
+                        var join = innerEqualities.get(Set.of(first, second));
+                        if (join != null) coverageJoins.add(join);
+                    }
+                }
+                return prefix + right;
+            }
+            if (type.equals("VARCHAR")) trackValue(comparison, field(fn.getParameters().get(0)), type);
+            return prefix + comparisonValue(comparison, type, "threshold", fn.getName().toUpperCase(Locale.ROOT), Clause.HAVING);
+        }
+
+        static final Set<String> NUMERIC_TYPES = Set.of("INTEGER", "BIGINT", "NUMERIC");
+
+        // Numeric promotion applies only between computed results, never to a supplied binding.
+        boolean compatibleAggregates(Function left, String a, Function right, String b) {
+            if (NUMERIC_TYPES.contains(a)) return NUMERIC_TYPES.contains(b);
+            if (!a.equals(b)) return false;
+            if (!a.equals("VARCHAR")) return true;
+            // Enum labels bind as strings but distinct PostgreSQL enum types are not interchangeable.
+            var x = resolved.get(left.getParameters().get(0));
+            var y = resolved.get(right.getParameters().get(0));
+            return x.equals(y) || (!isEnum(x) && !isEnum(y));
+        }
+
+        boolean isEnum(String column) {
+            var domain = access.categories().get(column);
+            return domain != null && domain.nativeEnum();
         }
 
         // Determines the expected parameter type for an aggregate comparison.
         String aggregateType(Function fn) {
             String name = fn.getName().toUpperCase(Locale.ROOT);
             if (name.equals("COUNT")) return "BIGINT";
-            String input = fieldType(field(fn.getParameters().get(0)));
+            return aggregateType(name, field(fn.getParameters().get(0)));
+        }
+
+        String aggregateType(String name, Field argument) {
+            String input = fieldType(argument);
             if ((name.equals("MIN") || name.equals("MAX")) && !Set.of("BOOLEAN", "UUID").contains(input))
                 return input;
-            if (!Set.of("INTEGER", "BIGINT", "NUMERIC").contains(input))
+            if (!NUMERIC_TYPES.contains(input))
                 throw new SqlCandidateException(Reason.HAVING);
             return name.equals("SUM") && input.equals("INTEGER") ? "BIGINT" : "NUMERIC";
         }
@@ -366,8 +594,13 @@ public class SqlValidator {
 
         // Validates a projected column or supported aggregate expression.
         String projection(Expression expr) {
+            if (AggregateExpressions.extended(expr)) return expressions.measure(expr).sql();
             rejectArithmetic(expr);
-            if (expr instanceof Column) return field(expr).sql();
+            if (expr instanceof Column) {
+                var column = field(expr);
+                expressions.recordColumn(column);
+                return column.sql();
+            }
             if (expr instanceof AllColumns) throw new SqlCandidateException(Reason.FIELD);
             if (expr instanceof Function fn) {
                 String name = fn.getName().toUpperCase(Locale.ROOT);
@@ -391,7 +624,7 @@ public class SqlValidator {
         String compact(String sql) {
             return sql.toLowerCase(Locale.ROOT)
                     .replaceAll("\\s+", " ")
-                    .replaceAll("\\s*([(),.*/=<>])\\s*", "$1");
+                    .replaceAll("\\s*([-+(),.*/=<>])\\s*", "$1");
         }
 
         // Checks the supported clauses in order and verifies the reconstructed SQL and bindings.
@@ -405,10 +638,17 @@ public class SqlValidator {
             appendGrouping(select, expected);
             if (select.getOrderByElements() != null)
                 expected.append(" ORDER BY ").append(orderBy(select.getOrderByElements()));
+            var grouped = new HashSet<String>();
+            if (select.getGroupBy() != null)
+                select.getGroupBy().getGroupByExpressions().forEach(e -> grouped.add(resolved.get(e)));
+            expressions.verifyGrouping(grouped);
             if (select.getLimit() != null)
                 expected.append(" LIMIT ").append(limitValue(select.getLimit()));
-            if (!slots.equals(query.values().keySet()))
-                throw new SqlCandidateException(Reason.BINDING);
+            if (!slots.equals(query.values().keySet())) {
+                String unused = query.values().keySet().stream().filter(key -> !slots.contains(key))
+                        .sorted().findFirst().orElseThrow();
+                throw bindingFailure(Kind.UNUSED_PARAMETER, Clause.PARAMETERS, unused, null, null);
+            }
             if (!compact(query.sql()).equals(compact(expected.toString())))
                 throw new SqlCandidateException(Reason.GRAMMAR);
         }
@@ -459,11 +699,12 @@ public class SqlValidator {
         private String limitValue(Limit clause) {
             var limit = clause.getRowCount();
             if (literals != null && !(limit instanceof JdbcNamedParameter)) {
-                if (!(limit instanceof LongValue)) throw new SqlCandidateException(Reason.BINDING);
-                clause.setRowCount(literals.bind(limit, "INTEGER", "limit"));
+                if (!(limit instanceof LongValue))
+                    throw bindingFailure(Kind.EXPECTED_VALUE, Clause.LIMIT, null, null, "INTEGER");
+                clause.setRowCount(literals.bind(limit, "INTEGER", "limit", Clause.LIMIT, null));
             }
             String value =
-                    limit instanceof LongValue ? limit.toString() : parameter(limit, "INTEGER");
+                    limit instanceof LongValue ? limit.toString() : parameter(limit, "INTEGER", Clause.LIMIT, null);
             int n =
                     Integer.parseInt(
                             value.startsWith(":")

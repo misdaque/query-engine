@@ -4,7 +4,12 @@ import com.nl2query.query_engine.execution.SqlValidator.ValidatedQuery;
 
 import net.sf.jsqlparser.expression.*;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
+import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
+import net.sf.jsqlparser.expression.operators.arithmetic.Addition;
+import net.sf.jsqlparser.expression.operators.arithmetic.Subtraction;
+import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
 import net.sf.jsqlparser.expression.operators.relational.InExpression;
+import net.sf.jsqlparser.expression.operators.relational.IsNullExpression;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.select.*;
@@ -65,6 +70,22 @@ public final class QueryExplanationService {
         if (select.getJoins() != null) describeJoins();
         if (select.getWhere() != null) steps.add("Include records where " + condition(select.getWhere()) + ".");
         describeGrouping();
+        if (validated.staged()) {
+            var stage = validated.stage;
+            steps.add("Calculate " + projection(select.getSelectItems().getLast().getExpression(), false) + " for each group.");
+            if (stage.comparison()) {
+                steps.add("Compare totals for " + stage.earlier() + " and " + stage.later()
+                        + " by entity. Keep only entities with both totals and show both amounts and the "
+                        + stage.operation().name().toLowerCase(Locale.ROOT) + " where positive.");
+            } else {
+                String partition = field(select.getSelectItems().getFirst().getExpression());
+                if (stage.operation() == StagedQuery.Operation.MONTHLY_MAX)
+                    steps.add("Sum the grouped amounts per entity by calendar month and year of " + partition + ".");
+                steps.add("Keep every entity tied for the highest value in each "
+                        + (stage.operation() == StagedQuery.Operation.MONTHLY_MAX ? "calendar month" : partition) + ".");
+            }
+            return;
+        }
         describeOutputs();
         if (select.getOrderByElements() != null) describeOrder();
         if (select.getLimit() != null) describeLimit();
@@ -143,18 +164,38 @@ public final class QueryExplanationService {
     // Describes a projected field or supported aggregate.
     private String projection(Expression expr, boolean output) {
         if (expr instanceof Column) return field(expr);
+        if (expr instanceof Addition || expr instanceof Subtraction) {
+            var op = (BinaryExpression) expr;
+            return "(" + projection(op.getLeftExpression(), output)
+                    + (op instanceof Addition ? " plus " : " minus ") + projection(op.getRightExpression(), output) + ")";
+        }
+        if (expr instanceof AnalyticExpression filter)
+            return aggregate(filter.getName(), filter.isDistinct(), filter.getExpression(), output)
+                    + " where " + condition(filter.getFilterExpression());
         var fn = (Function) expr;
-        String operation = switch (fn.getName().toUpperCase(Locale.ROOT)) {
+        if (fn.getName().equalsIgnoreCase("COALESCE"))
+            return projection(fn.getParameters().get(0), output) + " (zero if missing)";
+        return aggregate(fn.getName(), fn.isDistinct(), fn.getParameters().get(0), output);
+    }
+
+    private String aggregate(String name, boolean distinct, Expression argument, boolean output) {
+        String operation = switch (name.toUpperCase(Locale.ROOT)) {
             case "AVG" -> "AVERAGE";
             case "SUM" -> "TOTAL";
             case "MIN" -> "MINIMUM";
             case "MAX" -> "MAXIMUM";
-            case "COUNT" -> fn.isDistinct() ? "UNIQUE_COUNT" : "COUNT";
+            case "COUNT" -> distinct ? "UNIQUE_COUNT" : "COUNT";
             default -> throw new IllegalArgumentException("Unknown aggregate");
         };
         if (output) approaches.add(operation);
-        if (fn.toString().equalsIgnoreCase("COUNT(*)")) return "the number of matching records";
-        String label = field(fn.getParameters().get(0));
+        if (argument instanceof AllColumns) return "the number of matching records";
+        if (argument instanceof CaseExpression c) {
+            var branch = c.getWhenClauses().getFirst();
+            return aggregate(name, distinct, branch.getThenExpression(), output)
+                    + " where " + condition(branch.getWhenExpression())
+                    + (c.getElseExpression() instanceof LongValue ? " (zero otherwise)" : "");
+        }
+        String label = field(argument);
         return switch (operation) {
             case "UNIQUE_COUNT" -> "the number of distinct " + label + " values, counting each only once";
             case "COUNT" -> "the number of records with a recorded " + label;
@@ -164,8 +205,15 @@ public final class QueryExplanationService {
 
     // Describes a filter, conjunction, or related-record lookup.
     private String condition(Expression expr) {
+        if (expr instanceof ParenthesedExpressionList<?> group) return "(" + condition(group.get(0)) + ")";
+        if (expr instanceof OrExpression or)
+            return condition(or.getLeftExpression()) + " or " + condition(or.getRightExpression());
         if (expr instanceof AndExpression and)
             return condition(and.getLeftExpression()) + " and " + condition(and.getRightExpression());
+        if (expr instanceof IsNullExpression test) {
+            approaches.add("FILTER");
+            return field(test.getLeftExpression()) + (test.isNot() ? " is recorded" : " is missing");
+        }
         if (expr instanceof InExpression in) {
             approaches.add("ANY_MATCH");
             return lookup(in.getLeftExpression(), (ParenthesedSelect) in.getRightExpression(), true);
@@ -185,6 +233,9 @@ public final class QueryExplanationService {
         };
         var left = comparison.getLeftExpression();
         String measure = projection(left, true);
+        var right = comparison.getRightExpression();
+        if (right instanceof Function || AggregateExpressions.extended(right))
+            return measure + " " + relation + " " + projection(right, true);
         String bound = value(comparison.getRightExpression());
         recordThresholdPhrase(comparison, bound);
         return measure + " " + relation + " " + bound;

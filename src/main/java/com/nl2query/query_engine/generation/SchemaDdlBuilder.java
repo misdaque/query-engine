@@ -16,6 +16,8 @@ final class SchemaDdlBuilder {
             var fields = new StringJoiner(", ", "CREATE TABLE " + table + " (", ");");
             new TreeMap<>(columns).forEach((name, type) -> fields.add(name + " " + type));
             access.primaryKey(table).ifPresent(key -> fields.add("PRIMARY KEY (" + key + ")"));
+            if (access.compositeKeys().containsKey(table))
+                fields.add("PRIMARY KEY (" + String.join(", ", access.compositeKeys().get(table)) + ")");
             access.joins().stream().filter(link -> link.source().equals(table))
                     .map(link -> "FOREIGN KEY (" + link.sourceColumn() + ") REFERENCES "
                             + link.target() + " (" + link.targetColumn() + ")")

@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 
@@ -15,9 +16,26 @@ public record StructuredSqlStrategy(SqlPromptBuilder prompts, SqlValidator valid
 
     // Builds the structured generation prompt with any repair guidance.
     public Prompt prompt(String question, Context context,
-            SqlGenerator.Correction correction, Set<Reason> feedback) {
-        String input = prompts.input(question, context, correction);
+            SqlGenerator.Correction correction, Set<Reason> feedback, BindingIssue issue) {
+        var task = validator.generationQuestion(question, context.access());
+        String input = issue == null ? prompts.input(task, context, correction)
+                : prompts.input(task, context, correction, issue);
         String instructions = prompts.instructions();
+        if (task.equals(question))
+            instructions += AggregateGuidance.RULES + """
+                    A calendar month is fully specified by month and year. Filter its date column with >= :start_date AND < :next_month using DATE parameters for the first day of each month, YYYY-MM-DD. No date functions or casts.
+                    Use named parameters for filters and thresholds. For presence checks use > :zero where zero is BIGINT 0.
+                    The literal 0 inside COALESCE is a structural default, not an input.
+                    For a question asking for BOTH named kinds and ALL signed changes, follow this pattern using the supplied identifiers:
+                    SELECT owner.label, r.base_value, r.base_value + COALESCE(SUM(d.signed_amount), 0) AS net_value
+                    FROM records r JOIN owners owner ON owner.id = r.owner_id JOIN details d ON d.record_id = r.id
+                    WHERE r.period >= :start_date AND r.period < :next_month
+                    GROUP BY r.id, owner.label, r.base_value
+                    HAVING COUNT(*) FILTER (WHERE d.kind = :first_kind) > :zero AND COUNT(*) FILTER (WHERE d.kind = :second_kind) > :zero
+                    Match requested kinds by their category column, never infer kinds from the sign of an amount.
+                    FILTER follows the closing parenthesis of the aggregate. Always group by the base record key even if omitted from SELECT.
+                    Return just the requested display fields and measures.
+                    """;
         if (!feedback.isEmpty()) {
             var reasons = new StringJoiner("\n- ", "- ", "");
             feedback.forEach(reason -> reasons.add(reason.guidance));
@@ -31,7 +49,15 @@ public record StructuredSqlStrategy(SqlPromptBuilder prompts, SqlValidator valid
                     Return only the required JSON object.
                     """.formatted(reasons);
         }
-        return new Prompt(instructions, input);
+        if (issue != null)
+            instructions += """
+
+                    Use bindingIssue as diagnostic data for the last attempt. Match the expected type and
+                    JSON value format. Supply each referenced parameter exactly once and remove unused ones.
+                    For CONFLICTING_USES use separate parameters for different fields.
+                    For an expected value, use a typed parameter on the right of the comparison.
+                    """;
+        return new Prompt(instructions + validator.stageInstructions(question), input);
     }
 
     // Parses the model response using the structured output contract.

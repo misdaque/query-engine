@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 
@@ -25,8 +26,12 @@ public interface SqlGenerationStrategy {
     }
 
     // Builds a prompt using the question, retrieval context, and retry feedback.
+    default Prompt prompt(String question, Context context, SqlGenerator.Correction correction, Set<Reason> feedback) {
+        return prompt(question, context, correction, feedback, null);
+    }
+
     Prompt prompt(String question, Context context,
-            SqlGenerator.Correction correction, Set<Reason> feedback);
+            SqlGenerator.Correction correction, Set<Reason> feedback, BindingIssue issue);
 
     // Parses the model response using the generation strategy's format.
     SqlGenerator.Candidate parse(String response, Context context);
