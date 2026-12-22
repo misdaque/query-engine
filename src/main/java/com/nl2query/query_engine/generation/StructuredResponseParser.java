@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.BusinessRationale;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
@@ -99,17 +100,24 @@ public final class StructuredResponseParser {
         var values = new HashMap<String, Object>();
         var types = new HashMap<String, String>();
         for (var p : node.get("parameters")) {
-            if (!Set.copyOf(p.propertyNames()).equals(Set.of("name", "type", "value"))
-                    || !p.get("name").isString()
-                    || !p.get("type").isString()) throw invalid();
+            if (!p.path("name").isString())
+                throw invalid().withBindingIssue(BindingIssue.declaration(BindingIssue.Kind.INVALID_NAME, null, null));
             String name = p.get("name").asString();
+            if (!p.path("type").isString())
+                throw invalid().withBindingIssue(BindingIssue.declaration(BindingIssue.Kind.MISSING_TYPE, name, null));
             String type = p.get("type").asString().toUpperCase(Locale.ROOT);
-            if (types.put(name, type) != null) throw invalid();
+            if (!p.has("value"))
+                throw invalid().withBindingIssue(BindingIssue.declaration(BindingIssue.Kind.MISSING_VALUE, name, type));
+            if (!Set.copyOf(p.propertyNames()).equals(Set.of("name", "type", "value"))) throw invalid();
+            if (types.put(name, type) != null)
+                throw invalid().withBindingIssue(BindingIssue.declaration(BindingIssue.Kind.DUPLICATE_PARAMETER, name, type));
             values.put(name, MAPPER.treeToValue(p.get("value"), Object.class));
         }
         try {
             return new Candidate(new ParameterizedQuery(node.get("sql").asString(), values, types),
                     rationale(node.path("rationale")), node.get("sql").asString());
+        } catch (ParameterizedQuery.InvalidBinding failure) {
+            throw new SqlCandidateException(Reason.BINDING, failure).withBindingIssue(failure.issue);
         } catch (ApiException invalidBinding) {
             throw new SqlCandidateException(Reason.BINDING, invalidBinding);
         }

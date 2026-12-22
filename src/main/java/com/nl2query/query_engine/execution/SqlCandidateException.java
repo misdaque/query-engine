@@ -1,6 +1,7 @@
 package com.nl2query.query_engine.execution;
 
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.common.BindingIssue;
 
 /**
  * Marks a correctable model output. Only fixed guidance can reach the system prompt.
@@ -15,7 +16,10 @@ public final class SqlCandidateException extends ApiException {
         TABLE("Use only schema-qualified tables from the supplied schema."),
         LINK("Match only the two key columns of a supplied join relationship."),
         LOOKUP("Use an approved INNER JOIN or a one-level IN lookup selecting one related key with a parameterized WHERE filter."),
-        HAVING("Use GROUP BY and HAVING with a supported aggregate compared to a typed named parameter. Never put an aggregate in WHERE or use its alias in HAVING."),
+        HAVING("Use GROUP BY and HAVING with a supported aggregate compared to a typed named parameter or another compatible aggregate. Never put an aggregate in WHERE or use its alias in HAVING."),
+        COVERAGE("The compared DISTINCT keys are equal on every INNER JOIN row. To test coverage, keep all required records and LEFT JOIN the matching child table. Compare COUNT(DISTINCT child foreign key) to COUNT(DISTINCT parent key). Do not count child event IDs or filter out unmatched rows."),
+        EXPRESSION("Use SUM(column) FILTER (WHERE column = :value) for conditional totals, COUNT(*) FILTER (WHERE column = :value) for group eligibility and COALESCE(aggregate, 0) for missing totals. Use only numeric addition or subtraction with aggregates."),
+        GROUPING("Include all non-aggregated fields in GROUP BY, including fields used in arithmetic."),
         CALCULATION("Use stored fields or simple aggregates. Custom calculations are unsupported."),
         GRAMMAR("Use a single supported read-only SELECT with explicit columns, approved joins and named parameters."),
         DISTINCT("Use COUNT(DISTINCT key) only for a primary key or approved foreign key. Use IN for membership filters."),
@@ -32,7 +36,8 @@ public final class SqlCandidateException extends ApiException {
         // Returns the public message for this candidate failure reason.
         String userMessage() {
             return switch (this) {
-                case HAVING -> "I couldn't apply the cutoff to the calculated result. Specify what to calculate, who to calculate it for, and the cutoff.";
+                case EXPRESSION, GROUPING, HAVING -> "I couldn't apply the cutoff to the calculated result. Specify what to calculate, who to calculate it for, and the cutoff.";
+                case COVERAGE -> "I couldn't verify that every required record had a match. Specify which records must be covered.";
                 case CALCULATION -> "Custom calculations are unavailable. Ask for the underlying fields or a stored result.";
                 case BINDING, LITERAL -> "I couldn't verify a filter value. Try specifying the field, comparison and value together.";
                 case TABLE, FIELD -> "I couldn't match a requested detail to the available data. Try naming the records and fields you need.";
@@ -47,6 +52,17 @@ public final class SqlCandidateException extends ApiException {
     }
 
     public final Reason reason;
+    private BindingIssue bindingIssue;
+
+    public SqlCandidateException withBindingIssue(BindingIssue issue) {
+        bindingIssue = issue;
+        return this;
+    }
+
+    public BindingIssue bindingIssue() {
+        return bindingIssue;
+    }
+
     private String generatedSql;
 
     public SqlCandidateException withGeneratedSql(String sql) {

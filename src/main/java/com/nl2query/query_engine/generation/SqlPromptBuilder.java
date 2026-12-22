@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
@@ -42,16 +43,30 @@ public class SqlPromptBuilder {
 
     // Serializes the question and selected context within the prompt budget.
     public String input(String question, Context context, SqlGenerator.Correction correction) {
+        return input(question, context, correction, null);
+    }
+
+    public String input(String question, Context context, SqlGenerator.Correction correction, BindingIssue issue) {
         var access = context.access();
         var data = new LinkedHashMap<String, Object>();
         data.put("schema", access.columns());
         data.put("primaryKeys", access.primaryKeys());
+        if (!access.compositeKeys().isEmpty()) data.put("compositeKeys", access.compositeKeys());
         data.put("joins", access.joins().stream().map(SchemaLink::expression).toList());
         if (!context.rules().isEmpty()) data.put("businessRules", context.definitions());
         if (correction != null) data.put("refinement", correction);
         data.put("examples", context.examples());
         data.put("question", question);
+        if (issue != null) data.put("bindingIssue", issue);
         var input = json.writeValueAsString(data);
+        if (input.length() > budget && issue != null) {
+            data.remove("bindingIssue");
+            input = json.writeValueAsString(data);
+        }
+        if (input.length() > budget && correction != null) {
+            data.put("refinement", correction.withoutTypes());
+            input = json.writeValueAsString(data);
+        }
         if (input.length() > budget)
             throw ApiException.contextTooLarge();
         return input;

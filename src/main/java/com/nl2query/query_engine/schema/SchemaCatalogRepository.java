@@ -2,6 +2,7 @@ package com.nl2query.query_engine.schema;
 
 import com.nl2query.query_engine.config.QueryEngineProperties;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -16,9 +17,17 @@ import java.util.*;
 public class SchemaCatalogRepository {
     private final JdbcTemplate db;
     private final String model;
+    private final CategoryCatalog categories;
 
     // Connects catalog reads to JDBC and the configured embedding identity.
     public SchemaCatalogRepository(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db, QueryEngineProperties settings) {
+        this(db, settings, null);
+    }
+
+    @Autowired
+    public SchemaCatalogRepository(@Qualifier("knowledgeJdbcTemplate") JdbcTemplate db,
+            QueryEngineProperties settings, CategoryCatalog categories) {
+        this.categories = categories;
         this.db = db;
         model = settings.embedding().identity();
     }
@@ -38,7 +47,14 @@ public class SchemaCatalogRepository {
             Map<String, Map<String, String>> columns,
             List<SchemaLink> joins,
             Map<String, String> primaryKeys,
-            Map<String, String> labels) {
+            Map<String, String> labels,
+            Map<String, List<String>> compositeKeys,
+            Map<String, CategoryCatalog.Domain> categories) {
+        public Access(Version version, Map<String, Map<String, String>> columns,
+                List<SchemaLink> joins, Map<String, String> primaryKeys, Map<String, String> labels) {
+            this(version, columns, joins, primaryKeys, labels, Map.of(), Map.of());
+        }
+
         // Creates an access view with default labels.
         public Access(Version version, Map<String, Map<String, String>> columns,
                 List<SchemaLink> joins, Map<String, String> primaryKeys) {
@@ -73,7 +89,13 @@ public class SchemaCatalogRepository {
                 names.put(table, label(table));
                 fields.keySet().forEach(field -> names.put(table + "." + field, label(table + "." + field)));
             });
-            return new Access(version, selected, links, keys, names);
+            var composite = new TreeMap<>(compositeKeys);
+            composite.keySet().retainAll(selected.keySet());
+            var domains = new HashMap<String, CategoryCatalog.Domain>();
+            categories.forEach((field, domain) -> {
+                if (names.containsKey(field)) domains.put(field, domain);
+            });
+            return new Access(version, selected, links, keys, names, composite, domains);
         }
     }
 
@@ -92,28 +114,37 @@ public class SchemaCatalogRepository {
         var columns = new TreeMap<String, Map<String, String>>();
         var keys = new TreeMap<String, String>();
         var labels = new HashMap<String, String>();
-        loadColumns(v, columns, keys, labels);
+        var composite = new TreeMap<String, List<String>>();
+        loadColumns(v, columns, keys, labels, composite);
         var links = loadRelationships(v, columns);
-        return new Access(v, columns, links, keys, labels);
+        return new Access(v, columns, links, keys, labels, composite,
+                categories == null ? Map.of() : categories.read(columns));
     }
 
-    // Loads readable fields with their labels and single-column primary keys.
+    // Expose a composite grouping key only when every component is readable.
     private void loadColumns(Version v, Map<String, Map<String, String>> columns,
-            Map<String, String> keys, Map<String, String> labels) {
+            Map<String, String> keys, Map<String, String> labels, Map<String, List<String>> composite) {
         db.query(
                 """
                 select schema_name||'.'||physical_name,c.column_name,c.data_type,
                        c.is_primary_key AND NOT EXISTS (
                            SELECT FROM column_catalog other WHERE other.table_id = c.table_id
                              AND other.is_primary_key AND other.column_id <> c.column_id
-                       ) AS single_pk, t.logical_name, c.logical_name
+                       ) AS single_pk, t.logical_name, c.logical_name,
+                       c.is_primary_key AND NOT EXISTS (
+                           SELECT FROM column_catalog other WHERE other.table_id = c.table_id
+                             AND other.is_primary_key AND (other.is_queryable IS NOT TRUE OR other.is_sensitive IS NOT FALSE)
+                       ) AS visible_key
                 from schema_catalog t join column_catalog c using(table_id)
                 where t.schema_version=? and t.is_queryable and c.is_queryable and not c.is_sensitive
+                order by 1, c.ordinal_position
                 """,
                 rs -> {
                     String table = rs.getString(1), col = rs.getString(2);
                     columns.computeIfAbsent(table, key -> new TreeMap<>()).put(col, rs.getString(3));
                     if (rs.getBoolean("single_pk")) keys.put(table, col);
+                    else if (rs.getBoolean("visible_key"))
+                        composite.computeIfAbsent(table, ignored -> new ArrayList<>()).add(col);
                     if (rs.getString(5) != null) labels.put(table, rs.getString(5));
                     if (rs.getString(6) != null) labels.put(table + "." + col, rs.getString(6));
                 },

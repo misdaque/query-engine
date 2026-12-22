@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.execution;
 
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.common.ApiException;
 
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -14,6 +15,16 @@ import java.util.*;
  * values, normalizes supported types, and prepares typed JDBC bindings for execution.
  */
 public record ParameterizedQuery(String sql, Map<String, Object> values, Map<String, String> types) {
+    /** Preserve the public rejection contract while retaining the failing declaration for generation. */
+    public static final class InvalidBinding extends ApiException {
+        public final BindingIssue issue;
+
+        private InvalidBinding(BindingIssue.Kind kind, String name, String type) {
+            super(422, "REJECTED", ApiException.rejected().getMessage());
+            issue = BindingIssue.declaration(kind, name, type);
+        }
+    }
+
     // Validates and normalizes SQL and its typed bindings.
     public ParameterizedQuery {
         if (sql == null
@@ -25,17 +36,20 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
         var converted = new TreeMap<String, Object>();
         for (var entry : values.entrySet()) {
             var key = entry.getKey();
-            if (!key.matches("[a-z][a-z0-9_]{0,49}")) throw ApiException.rejected();
-            converted.put(key, convert(entry.getValue(), types.get(key)));
+            String type = types.get(key);
+            if (!key.matches("[a-z][a-z0-9_]{0,49}"))
+                throw new InvalidBinding(BindingIssue.Kind.INVALID_NAME, key, type);
+            converted.put(key, convert(key, entry.getValue(), type));
         }
         values = Map.copyOf(converted);
         types = Map.copyOf(types);
     }
 
     // Converts a supplied parameter value to the type declared in the template.
-    private static Object convert(Object value, String type) {
-        if (value == null || type == null || value.toString().length() > 500)
-            throw ApiException.rejected();
+    private static Object convert(String key, Object value, String type) {
+        if (type == null) throw new InvalidBinding(BindingIssue.Kind.MISSING_TYPE, key, null);
+        if (value == null) throw new InvalidBinding(BindingIssue.Kind.MISSING_VALUE, key, type);
+        if (value.toString().length() > 500) throw new InvalidBinding(BindingIssue.Kind.INVALID_VALUE, key, type);
         try {
             return switch (type) {
                 case "NUMERIC" -> {
@@ -52,15 +66,21 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
                 case "VARCHAR" -> (String) value;
                 case "BOOLEAN" -> (Boolean) value;
                 case "DATE" -> LocalDate.parse(value.toString());
-                default -> throw ApiException.rejected();
+                default -> throw new InvalidBinding(BindingIssue.Kind.UNKNOWN_TYPE, key, type);
             };
+        } catch (InvalidBinding e) {
+            throw e;
         } catch (RuntimeException e) {
-            throw ApiException.rejected();
+            throw new InvalidBinding(BindingIssue.Kind.INVALID_VALUE, key, type);
         }
     }
 
     // Builds the typed bindings passed to JDBC.
     MapSqlParameterSource bindings() {
+        return bindings(Set.of());
+    }
+
+    MapSqlParameterSource bindings(Set<String> enumParameters) {
         var source = new MapSqlParameterSource();
         values.forEach(
                 (key, value) ->
@@ -72,7 +92,7 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
                                     case "INTEGER" -> Types.INTEGER;
                                     case "BIGINT" -> Types.BIGINT;
                                     case "UUID" -> Types.OTHER;
-                                    case "VARCHAR" -> Types.VARCHAR;
+                                    case "VARCHAR" -> enumParameters.contains(key) ? Types.OTHER : Types.VARCHAR;
                                     case "DATE" -> Types.DATE;
                                     case "BOOLEAN" -> Types.BOOLEAN;
                                     default -> throw ApiException.rejected();

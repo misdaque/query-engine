@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.execution;
 
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 
 import net.sf.jsqlparser.expression.*;
@@ -13,6 +14,8 @@ import java.util.*;
 /** Per-statement bindings, shared across nested lookups. Types come from SqlValidator. */
 final class LiteralBindings {
     private final Map<String, Object> values = new LinkedHashMap<>();
+    private record Origin(BindingIssue.Clause clause, String aggregate) {}
+    private final Map<String, Origin> origins = new HashMap<>();
     private final Map<String, String> types = new LinkedHashMap<>();
 
     LiteralBindings(ParameterizedQuery supplied) {
@@ -29,7 +32,7 @@ final class LiteralBindings {
     }
 
     // Converts a raw SQL literal into a typed named parameter.
-    JdbcNamedParameter bind(Expression expression, String type, String preferred) {
+    JdbcNamedParameter bind(Expression expression, String type, String preferred, BindingIssue.Clause clause, String aggregate) {
         String name = preferred;
         int index = values.size();
         while (!name.matches("[a-z][a-z0-9_]{0,49}") || values.containsKey(name))
@@ -49,6 +52,7 @@ final class LiteralBindings {
         } else {
             throw new SqlCandidateException(Reason.BINDING);
         }
+        origins.put(name, new Origin(clause, aggregate));
         types.put(name, type);
         values.put(name, value);
         return new JdbcNamedParameter(name);
@@ -57,6 +61,14 @@ final class LiteralBindings {
     // Builds the normalized SQL template with its collected bindings.
     ParameterizedQuery query(PlainSelect select) {
         qualifiers.forEach(Column::setTable);
-        return new ParameterizedQuery(select.toString(), values, types);
+        try {
+            return new ParameterizedQuery(select.toString(), values, types);
+        } catch (ParameterizedQuery.InvalidBinding failure) {
+            String name = failure.issue.parameter();
+            var origin = origins.get(name);
+            if (origin == null) throw failure;
+            throw new SqlCandidateException(Reason.BINDING).withBindingIssue(new BindingIssue(
+                    failure.issue.issue(), origin.clause(), name, origin.aggregate(), types.get(name), null));
+        }
     }
 }

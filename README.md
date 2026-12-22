@@ -365,9 +365,34 @@ Run `./mvnw test` for the default suite. Run `./db/verify.sh` for the full suite
 
 ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HTTP calls. Metadata extraction uses the business pool. Sync embeds changed chunks before atomic publication in the knowledge database. Retrieval combines pgvector ranking, verified aliases and bounded FK expansion. The prompt uses approved column types, keys, joins and up to three revalidated example SQL strings by default. Caffeine caches question embeddings. Redis holds display history. Feedback tasks run synchronously with a recoverable lease.
 
-Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, aggregate filters and ordering. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE filters must use typed named parameters. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected.
+Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, aggregate filters and ordering. Use `column IS NULL` or `column IS NOT NULL` to check for missing or recorded values without a binding. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE must still include a typed parameter filter. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected.
 
 On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, unsupported calculations flagged as `CALCULATION`, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+
+### Entity grouping and categorical filters
+
+For explicit entity questions such as “which …”, “for each …” or “per …”, the engine can complete a missing primary key in an existing aggregate group. The question must identify one joined parent whose display field is projected and grouped. The engine keeps the other dimensions and validates the full statement again. An approved template needing this change is skipped. The success diagnostic `completedEntityKey` identifies a repair. Composite keys are available for grouping only when all catalog components are readable. Existing single-key rules for distinct counts and joins still apply.
+
+The engine reads PostgreSQL enum labels and simple validated text or varchar membership checks from live metadata when loading access. It does not sample business rows. Equality and inequality filters prefer an exact spelling, then a unique case-insensitive match. Ambiguous or unknown categorical values require clarification. Free text and unsupported check expressions do not trigger normalization. The response, explanation and audit use the executed bindings.
+
+Optional operator-approved mappings go in `nl2sql.categories.aliases` as a list of entries with `column` (fully qualified), `input` and `target`. Only a unique target that exists in the declared domain can resolve an otherwise unknown spelling. No aliases are enabled by default.
+
+### Analytical expressions
+
+Analytical expressions are always available during generation and validation. Cached statements still have to pass the active validator.
+
+- In `SELECT`, `HAVING` and `ORDER BY`, numeric aggregates can use addition and subtraction with other numeric aggregates or grouped numeric fields. A zero fallback is supported through `COALESCE(aggregate, 0)`. Multiplication, division, arbitrary constants and nested aggregates are still rejected.
+- Use `FILTER (WHERE ...)` on an aggregate to restrict its inputs. The predicate supports simple comparisons, null checks, parentheses, `AND` and `OR`. These additions do not permit `OR` in ordinary row filters or group predicates. A single searched `CASE WHEN ... THEN column END` inside an aggregate can also omit nonmatching records. Only `SUM` permits a zero alternative.
+- To require multiple kinds of records while totaling all of them, use one filtered count per required kind in `HAVING` and leave the sum unfiltered. Signed values retain their stored signs.
+- For an explicit request to include empty groups, the engine can move one equality on the final left-joined table into a single zero-defaulted sum. This requires a chain of left joins, grouping on the starting table, and no group predicate. The engine validates the rewritten SQL again and reports `preservedZeroGroups` in the response diagnostics.
+
+### Comparisons and tied winners
+
+The engine automatically selects a supported calculation when the question calls for it.
+
+- For a maximum per group with explicit ties, the engine ranks grouped measures and keeps every first-place result. Calendar-month totals roll up daily sums by month and year before ranking. The display order never breaks a tie.
+- For an increase or decrease from one named month to another with records required in both months, the engine compares two monthly totals per entity. Specify the year of the second month and both years when crossing years. An absent month cannot qualify. A record with no signed changes can still contribute its base value.
+- The model supplies one grouped SELECT with four fields in order (partition or date, single-column entity key, display field, measure). The engine checks that SELECT under the existing access rules and supplies the fixed outer SQL. Cached queries must match a supported form exactly and pass current validation. Semantic rebinding is disabled for these queries. General user-defined CTEs and windows remain unsupported.
 
 ### Stored values and aggregate filters
 
@@ -382,7 +407,9 @@ GROUP BY student_id
 HAVING AVG(marks_obtained) > :score
 ```
 
-Bind `score` as NUMERIC. The validator permits `HAVING` after `GROUP BY` with supported aggregates, the same comparison operators as `WHERE`, and typed named parameters. Combine comparisons with `AND`. Repeat the expression in full. Aliases, subqueries, arbitrary formulas and literal cutoffs are rejected.
+Bind `score` as NUMERIC. After `GROUP BY`, `HAVING` can compare a supported aggregate to a typed parameter or a compatible aggregate in the same group. Numeric aggregate results can be compared across numeric types. Thresholds still require their exact binding type. Combine comparisons with `AND`. Repeat the expression in full. Aliases, subqueries, arbitrary formulas and literal cutoffs are rejected.
+
+To check whether every item has a match, preserve the required items with a left join. Compare the number of distinct item keys with the number of distinct matching foreign keys. The validator flags equality between distinct counts of both sides of an inner join as `COVERAGE` because that join has already removed any unmatched items. For explicit coverage questions with a distinct parent minimum and a final child join used solely for the coverage test, the engine can change that join to a left join. It validates the entire statement again and marks the response with `preservedCoverage`. Other ambiguous cases go back to generation.
 
 | Calculation | Threshold type |
 | --- | --- |
@@ -394,7 +421,7 @@ Bind `score` as NUMERIC. The validator permits `HAVING` after `GROUP BY` with su
 
 ### Query logs and rejection messages
 
-Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. When the application rejects generated SQL, a WARN event includes the query ID, stage, attempt, reason code, guidance and generated SQL. SQL literals appear in this log. For SQL-only profiles, a format rejection logs the attempted SQL response. Structured parameter values and result rows are omitted. The separate `query_history` audit still stores questions and successful bindings for replay.
+Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. Rejected candidates are logged without SQL text or parameter values. For binding failures, look for `bindingIssue` in the log and `diagnostics.bindingIssues` in the response or saved history. Each entry identifies the attempt, issue and clause, with the parameter name, aggregate and expected and supplied types when available. Structured retries receive the latest issue as data. Structured refinements also receive the previous parameter types when the prompt budget permits. The separate `query_history` audit still stores questions and successful bindings for replay.
 
 For a refusal, the structured model can send a `reason` field and SQL-only models can return a code after `REJECTED`. The application maps `MISSING_DATA`, `MISSING_RELATIONSHIP`, `UNSUPPORTED_CALCULATION`, `READ_ONLY` and `OUT_OF_SCOPE` to guidance in chat. If the reason is absent or unknown, chat explains that the model declined without a specific reason.
 

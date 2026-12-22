@@ -146,7 +146,9 @@ public class SqlTemplateCache {
             if (query == null || !access.version().equals(source.version()) || !match.question().equals(source.originalQuestion())) {
                 return new Search(null, "INCOMPATIBLE");
             }
-            var validated = validator.validate(query, access);
+            var validated = validator.validateForQuestion(query, access, rebindFor == null ? match.question() : rebindFor);
+            // Never silently substitute a different SQL statement for an approved cache entry.
+            if (!validated.query().sql().equals(query.sql())) return new Search(null, "INCOMPATIBLE");
             if (rebindFor != null) {
                 var rebound = SemanticQueryMatcher.rebind(match.question(), rebindFor, validated, rules::multiplier);
                 if (rebound.isEmpty()) {

@@ -3,6 +3,7 @@ package com.nl2query.query_engine.chat;
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.cache.SqlTemplateCache;
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.common.QueryDiagnostics;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.*;
@@ -110,6 +111,7 @@ public class ChatOrchestrator {
         final UUID queryId;
         String stage = "SESSION";
         int attempts;
+        final List<QueryDiagnostics.AttemptIssue> bindingIssues = new ArrayList<>();
         final List<String> failures = new ArrayList<>();
 
         // Starts diagnostics for a single query.
@@ -119,7 +121,7 @@ public class ChatOrchestrator {
 
         // Captures retry, failure, and token usage details at the current stage.
         QueryDiagnostics snapshot(boolean failed) {
-            return new QueryDiagnostics(attempts, failures, failed ? stage : null, usage.snapshot());
+            return new QueryDiagnostics(attempts, failures, failed ? stage : null, usage.snapshot(), bindingIssues);
         }
     }
 
@@ -159,7 +161,7 @@ public class ChatOrchestrator {
             throw ApiException.invalid();
         var correction =
                 new SqlGenerator.Correction(
-                        previous.originalQuestion(), previous.executed().sql(), text);
+                        previous.originalQuestion(), previous.executed().sql(), text, previous.executed().types());
         String question = previous.originalQuestion() + "\nCorrection: " + text;
         if (question.length() > 2000) throw ApiException.invalid();
         return new Question(question, correction);
@@ -348,6 +350,7 @@ public class ChatOrchestrator {
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
         var snapshot = trace.snapshot(false);
         diagnostics.put("tokenUsage", snapshot.tokenUsage());
+        if (!snapshot.bindingIssues().isEmpty()) diagnostics.put("bindingIssues", snapshot.bindingIssues());
         history.success(
                 id,
                 parent,
@@ -398,23 +401,24 @@ public class ChatOrchestrator {
             SqlGenerator.Correction correction,
             Map<String, Object> diagnostics, Trace trace) {
         var feedback = new LinkedHashSet<SqlCandidateException.Reason>();
+        BindingIssue issue = null;
         for (int attempt = 1; ; attempt++) {
             trace.stage = "GENERATION";
             trace.attempts = attempt;
             diagnostics.put("generationAttempts", attempt);
-            SqlGenerator.Candidate candidate = null;
+            var lastIssue = issue;
             try {
-                candidate = timed(diagnostics, "generationMs",
+                var candidate = timed(diagnostics, "generationMs",
                         () -> generator.generate(question, context, correction, feedback,
-                                trace.usage.recorder(Operation.SQL_GENERATION)));
+                                trace.usage.recorder(Operation.SQL_GENERATION), lastIssue));
                 return execute(question, candidate, context.access().version(), context.access().columns().keySet(),
                         diagnostics, trace);
             } catch (SqlCandidateException failure) {
-                String sql = candidate == null ? failure.generatedSql() : candidate.generatedSql();
-                if (sql != null) {
-                    log.warn("Generated query rejected queryId={} stage={} attempt={} reason={} detail={} sql={}",
-                            trace.queryId, trace.stage, attempt, failure.reasonCode, failure.reason.guidance,
-                            sql.replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]", " "));
+                issue = failure.bindingIssue();
+                if (issue != null) trace.bindingIssues.add(new QueryDiagnostics.AttemptIssue(attempt, issue));
+                if (failure.generatedSql() != null || issue != null || trace.stage.equals("VALIDATION")) {
+                    log.warn("Generated query rejected queryId={} stage={} attempt={} reason={} detail={} bindingIssue={}",
+                            trace.queryId, trace.stage, attempt, failure.reasonCode, failure.reason.guidance, issue);
                 }
                 trace.failures.add(failure.reason.name());
                 if (failure.reason == SqlCandidateException.Reason.CALCULATION
@@ -436,11 +440,15 @@ public class ChatOrchestrator {
             Map<String, Object> diagnostics, Trace trace) {
         trace.stage = "VALIDATION";
         if (!version.equals(catalog.version())) throw stale();
-        var query = candidate.query();
-        var validated = validator.validate(query, catalog.access(version).restrict(selected));
+        var validated = validator.validateForQuestion(candidate.query(), catalog.access(version).restrict(selected), question);
+        if (validated.completedEntityKey()) diagnostics.put("completedEntityKey", true);
+        if (validated.preservedZeroGroups()) diagnostics.put("preservedZeroGroups", true);
+        if (validated.coverageRepaired()) diagnostics.put("preservedCoverage", true);
+        var query = validated.query();
         trace.stage = "EXECUTION";
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
-        var rationale = requestRationale(question, candidate, query, diagnostics, trace);
+        var rationale = requestRationale(question, validated.staged() || validated.coverageRepaired() || validated.preservedZeroGroups()
+                ? new SqlGenerator.Candidate(query, null) : candidate, query, diagnostics, trace);
         var explanation = explainResult(validated, rationale, result, diagnostics);
         return new Executed(query, result, explanation);
     }

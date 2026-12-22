@@ -46,7 +46,7 @@ public class QueryExecutor {
         var query = validated.query();
         configureReadOnlyTransaction();
         try {
-            return named.execute(query.sql(), query.bindings(),
+            return named.execute(query.sql(), query.bindings(validated.enumParameters),
                     (PreparedStatementCallback<Result>) this::executeStatement);
         } catch (DataAccessException e) {
             throw translateFailure(e);
