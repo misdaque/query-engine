@@ -50,7 +50,7 @@ class QueryTokenUsageTest {
         var config = new QueryEngineProperties(null, null,
                 new Embedding("vector-only", "local", "", "vector", Duration.ofSeconds(1), "v1", 2, false, "", ""),
                 new Generation("sql-only", "local", "", "sql", Duration.ofSeconds(1), Profile.STRUCTURED_JSON, null, 500),
-                null, null, null, new Semantic(true, true, 3, 0.9, 0.8), null);
+                null, new QueryEngineProperties.Execution(1000, 3000), null, new Semantic(true, true, 3, 0.9, 0.8), null);
         EmbeddingFactory embeddingFactory = new EmbeddingFactory() {
             public String providerId() { return "VECTOR_ONLY"; }
             public EmbeddingClient create(Embedding config) { return vectors; }
@@ -68,7 +68,7 @@ class QueryTokenUsageTest {
         var access = new SchemaCatalogRepository.Access(version,
                 Map.of("academic.student", Map.of("student_name", "varchar")), List.of(), Map.of());
         when(catalog.version()).thenReturn(version);
-        when(catalog.access(version)).thenReturn(access);
+        when(catalog.scope(version)).thenReturn(access);
         when(cache.active(hit, version)).thenReturn(true);
         when(cache.search(any(), any())).thenReturn(new SqlTemplateCache.Search(null, "MISS"));
         when(cache.searchSimilar(any(), any())).thenReturn(new SqlTemplateCache.Search(null, "MISS"));

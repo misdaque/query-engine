@@ -1,6 +1,7 @@
 package com.nl2query.query_engine.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.nio.charset.StandardCharsets;
@@ -146,14 +147,34 @@ public record QueryEngineProperties(
      * Validates the maximum returned row count and SQL statement timeout at configuration binding
      * time.
      */
-    public record Execution(int maxRows, int statementTimeoutMs) {
-        // Validates the row limit and database statement timeout.
+    public record Execution(int maxRows, int statementTimeoutMs, @DefaultValue("3") int maxGenerationRetries,
+            @DefaultValue SqlBudget sql) {
+        public Execution(int maxRows, int statementTimeoutMs) {
+            this(maxRows, statementTimeoutMs, 3, SqlBudget.DEFAULT);
+        }
+
+        @ConstructorBinding
         public Execution {
             if (maxRows < 1
                     || maxRows > 10000
                     || statementTimeoutMs < 1
                     || statementTimeoutMs > 60000)
                 throw new IllegalArgumentException("Invalid execution limits");
+            if (maxGenerationRetries < 0 || maxGenerationRetries > 3)
+                throw new IllegalArgumentException("execution.max-generation-retries must be between 0 and 3");
+        }
+    }
+
+    /** Operators can tighten the parser budgets without relaxing the existing safety boundaries. */
+    public record SqlBudget(@DefaultValue("4000") int maxChars, @DefaultValue("300") int maxTokens,
+            @DefaultValue("24") int maxParentheses) {
+        public static final int CHAR_CEILING = 4000;
+        public static final SqlBudget DEFAULT = new SqlBudget(CHAR_CEILING, 300, 24);
+
+        public SqlBudget {
+            if (maxChars < 1 || maxChars > CHAR_CEILING || maxTokens < 1 || maxTokens > 300
+                    || maxParentheses < 1 || maxParentheses > 24)
+                throw new IllegalArgumentException("Invalid execution.sql budget");
         }
     }
 
@@ -161,9 +182,18 @@ public record QueryEngineProperties(
      * Limits the number of retrieved schema candidates and the character count of the dynamic
      * prompt.
      */
-    public record Retrieval(int topK, int maxContextChars, @DefaultValue("6") int maxRules) {
-        // Validates the maximum number of business rules for a prompt.
+    public record Retrieval(int topK, int maxContextChars, @DefaultValue("6") int maxRules,
+            Integer maxOptionalTables) {
+        public Retrieval(int topK, int maxContextChars, int maxRules) {
+            this(topK, maxContextChars, maxRules, topK);
+        }
+
+        @ConstructorBinding
         public Retrieval {
+            if (topK < 1 || maxContextChars < 1)
+                throw new IllegalArgumentException("Provide positive retrieval.top-k and retrieval.max-context-chars");
+            if (maxOptionalTables == null) maxOptionalTables = topK;
+            if (maxOptionalTables < 0) throw new IllegalArgumentException("Negative retrieval.max-optional-tables");
             if (maxRules < 1) throw new IllegalArgumentException("Provide a positive retrieval.max-rules");
         }
     }

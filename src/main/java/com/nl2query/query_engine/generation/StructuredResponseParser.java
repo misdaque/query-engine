@@ -2,6 +2,8 @@ package com.nl2query.query_engine.generation;
 
 import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.execution.AnalyticalPlan;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
 import com.nl2query.query_engine.execution.BusinessRationale;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.execution.SqlCandidateException;
@@ -12,6 +14,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.YearMonth;
 import java.util.*;
 
 /** Strict structured output contract shared by all JSON-capable models. */
@@ -53,13 +56,17 @@ public final class StructuredResponseParser {
 
     // Validates a structured model response and returns its SQL candidate.
     public static Candidate parseCandidate(String raw) {
+        return parseCandidate(raw, null);
+    }
+
+    static Candidate parseCandidate(String raw, Access access) {
         String sql = null;
         try {
             var node = MAPPER.readTree(raw);
             if (node.path("sql").isString()) sql = node.get("sql").asString();
             String status = checkResponseShape(node);
             if (!status.equals("SUCCESS")) throw responseProblem(node, status);
-            return readCandidate(node);
+            return readCandidate(node, access);
         } catch (SqlCandidateException failure) {
             throw failure.withGeneratedSql(sql);
         } catch (ApiException p) {
@@ -76,6 +83,7 @@ public final class StructuredResponseParser {
         fields.remove("rationale");
         String status = node.path("status").asString("");
         if (status.equals("REJECTED")) fields.remove("reason");
+        if (status.equals("SUCCESS")) fields.remove("plan");
         if (!fields.equals(Set.of("status", "sql", "parameters", "clarification"))
                 || !node.get("parameters").isArray()) throw invalid();
         return status;
@@ -95,8 +103,22 @@ public final class StructuredResponseParser {
     }
 
     // Reads the SQL candidate with its typed bindings and optional rationale.
-    private static Candidate readCandidate(JsonNode node) {
-        if (!node.get("sql").isString() || !node.get("clarification").isNull()) throw invalid();
+    private static Candidate readCandidate(JsonNode node, Access access) {
+        if (!node.get("clarification").isNull()) throw invalid();
+        AnalyticalPlan plan = null;
+        String sql;
+        if (node.has("plan")) {
+            if (access == null || !node.get("sql").isNull()) throw invalid();
+            try {
+                plan = readPlan(node.get("plan"));
+            } catch (SqlCandidateException | IllegalArgumentException | java.time.DateTimeException e) {
+                throw new SqlCandidateException(Reason.PLAN);
+            }
+            sql = plan.sql(access);
+        } else {
+            if (!node.get("sql").isString()) throw invalid();
+            sql = node.get("sql").asString();
+        }
         var values = new HashMap<String, Object>();
         var types = new HashMap<String, String>();
         for (var p : node.get("parameters")) {
@@ -114,12 +136,55 @@ public final class StructuredResponseParser {
             values.put(name, MAPPER.treeToValue(p.get("value"), Object.class));
         }
         try {
-            return new Candidate(new ParameterizedQuery(node.get("sql").asString(), values, types),
-                    rationale(node.path("rationale")), node.get("sql").asString());
+            return new Candidate(new ParameterizedQuery(sql, values, types),
+                    rationale(node.path("rationale")), sql, plan);
         } catch (ParameterizedQuery.InvalidBinding failure) {
             throw new SqlCandidateException(Reason.BINDING, failure).withBindingIssue(failure.issue);
         } catch (ApiException invalidBinding) {
             throw new SqlCandidateException(Reason.BINDING, invalidBinding);
         }
+    }
+
+    private static String text(JsonNode node) {
+        if (node == null || !node.isString() || node.asString().isBlank()) throw invalid();
+        return node.asString();
+    }
+
+    // Only named catalog fields and a closed vocabulary of operations may enter a plan.
+    private static AnalyticalPlan readPlan(JsonNode node) {
+        if (!node.isObject()) throw invalid();
+        var operation = AnalyticalPlan.Operation.valueOf(text(node.get("operation")));
+        var fields = new HashSet<>(Set.of("operation", "dimensions", "entity", "aggregate", "measure", "filters"));
+        AnalyticalPlan.Having having = null;
+        if (node.has("having")) {
+            fields.add("having");
+            var cutoff = node.get("having");
+            if (!cutoff.isObject() || !Set.copyOf(cutoff.propertyNames()).equals(Set.of("operator", "parameter")))
+                throw invalid();
+            having = new AnalyticalPlan.Having(text(cutoff.get("operator")), text(cutoff.get("parameter")));
+        }
+        YearMonth earlier = null, later = null;
+        if (operation == AnalyticalPlan.Operation.INCREASE || operation == AnalyticalPlan.Operation.DECREASE) {
+            fields.addAll(List.of("earlier", "later"));
+            earlier = YearMonth.parse(text(node.get("earlier")));
+            later = YearMonth.parse(text(node.get("later")));
+        }
+        if (!fields.equals(Set.copyOf(node.propertyNames())) || !node.get("dimensions").isArray()
+                || !node.get("filters").isArray()) throw invalid();
+        var dimensions = new ArrayList<String>();
+        for (var dimension : node.get("dimensions")) dimensions.add(text(dimension));
+        var filters = new ArrayList<AnalyticalPlan.Filter>();
+        for (var filter : node.get("filters")) {
+            if (!filter.isObject()) throw invalid();
+            String operator = text(filter.get("operator"));
+            boolean unary = operator.equals("IS_NULL") || operator.equals("IS_NOT_NULL");
+            var expected = unary ? Set.of("field", "operator") : Set.of("field", "operator", "parameter");
+            if (!Set.copyOf(filter.propertyNames()).equals(expected)) throw invalid();
+            filters.add(new AnalyticalPlan.Filter(text(filter.get("field")), operator,
+                    unary ? null : text(filter.get("parameter"))));
+        }
+        return new AnalyticalPlan(operation, dimensions, node.get("entity").isNull() ? null : text(node.get("entity")),
+                AnalyticalPlan.Aggregate.valueOf(text(node.get("aggregate"))), text(node.get("measure")),
+                filters, earlier, later, having);
     }
 }

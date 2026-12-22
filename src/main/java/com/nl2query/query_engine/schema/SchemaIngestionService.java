@@ -51,7 +51,7 @@ public class SchemaIngestionService {
     }
 
     // Keep each column once, even when it participates in several constraints. Emit only
-    // complete single-column FKs. A partial composite join could silently multiply results.
+    // complete FKs. A partial composite join could silently multiply results.
     private static final String DISCOVER = """
             WITH relations AS (
                 SELECT c.oid, n.nspname, c.relname
@@ -74,33 +74,40 @@ public class SchemaIngestionService {
             SELECT r.nspname, r.relname, obj_description(r.oid, 'pg_class') AS remarks,
                    a.attname, t.typname, a.attnum, NOT a.attnotnull AS nullable,
                    keys.pk, keys.fk, col_description(r.oid, a.attnum) AS description,
-                   k.conname, parent.nspname AS parent_schema, parent.relname AS parent_table,
+                   k.conname, cardinality(k.conkey) AS key_size, array_position(k.conkey, a.attnum) AS key_pos, parent.nspname AS parent_schema, parent.relname AS parent_table,
                    ref.attname AS parent_column
             FROM relations r
             JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid
             JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
             LEFT JOIN keys ON keys.conrelid = r.oid AND keys.attnum = a.attnum
             LEFT JOIN pg_catalog.pg_constraint k ON k.conrelid = r.oid AND k.contype = 'f'
-                AND cardinality(k.conkey) = 1 AND k.conkey[1] = a.attnum AND k.convalidated
+                AND a.attnum = ANY(k.conkey) AND k.convalidated
             LEFT JOIN relations parent ON parent.oid = k.confrelid
-            LEFT JOIN pg_catalog.pg_attribute ref ON ref.attrelid = parent.oid AND ref.attnum = k.confkey[1]
+            LEFT JOIN pg_catalog.pg_attribute ref ON ref.attrelid = parent.oid AND ref.attnum = k.confkey[array_position(k.conkey, a.attnum)]
             WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attname ~ '^[a-z_][a-z0-9_]*$'
               AND has_column_privilege(r.oid, a.attnum, 'SELECT')
             ORDER BY r.nspname, r.relname, a.attnum, k.conname
             """;
 
+    private record Constraint(String source, String target, String name, int size) {}
+
     // Discovers readable tables, columns, and relationships in one metadata snapshot.
     public Snapshot extract() {
         var tables = new TreeMap<String, Map<String, Column>>();
         var comments = new HashMap<String, String>();
-        var links = new LinkedHashMap<SchemaLink, String>();
+        var constraints = new LinkedHashMap<Constraint, Map<Integer, SchemaLink.Pair>>();
         try (var connection = business.getConnection();
              var statement = connection.createStatement();
              var rs = statement.executeQuery(DISCOVER)) {
-            while (rs.next()) readColumn(rs, tables, comments, links);
+            while (rs.next()) readColumn(rs, tables, comments, constraints);
             if (tables.isEmpty()) throw ApiException.unavailable("No readable business tables");
-            links.keySet().removeIf(link -> link.source().equals(link.target())
-                    || !tables.getOrDefault(link.target(), Map.of()).containsKey(link.targetColumn()));
+            var links = new LinkedHashMap<SchemaLink, String>();
+            constraints.forEach((key, pairs) -> {
+                if (key.source().equals(key.target()) || pairs.size() != key.size()) return;
+                var target = tables.get(key.target());
+                if (target != null && pairs.values().stream().allMatch(pair -> target.containsKey(pair.targetColumn())))
+                    links.putIfAbsent(new SchemaLink(key.source(), key.target(), List.copyOf(pairs.values())), key.name());
+            });
             var adjacent = joinsByTable(links.keySet());
             var chunks = new ArrayList<Chunk>();
             tables.forEach((table, columns) -> chunks.add(chunk(table, comments.get(table),
@@ -113,7 +120,7 @@ public class SchemaIngestionService {
 
     // Records a discovered column and its foreign-key link when one is available.
     private void readColumn(ResultSet rs, Map<String, Map<String, Column>> tables,
-            Map<String, String> comments, Map<SchemaLink, String> links) throws SQLException {
+            Map<String, String> comments, Map<Constraint, Map<Integer, SchemaLink.Pair>> constraints) throws SQLException {
         String table = rs.getString("nspname") + "." + rs.getString("relname");
         String column = rs.getString("attname");
         comments.put(table, rs.getString("remarks"));
@@ -123,8 +130,9 @@ public class SchemaIngestionService {
                         rs.getString("description")));
         if (rs.getString("parent_column") != null) {
             String target = rs.getString("parent_schema") + "." + rs.getString("parent_table");
-            links.putIfAbsent(new SchemaLink(table, target, column, rs.getString("parent_column")),
-                    rs.getString("conname"));
+            var key = new Constraint(table, target, rs.getString("conname"), rs.getInt("key_size"));
+            constraints.computeIfAbsent(key, ignored -> new TreeMap<>())
+                    .put(rs.getInt("key_pos"), new SchemaLink.Pair(column, rs.getString("parent_column")));
         }
     }
 

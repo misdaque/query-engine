@@ -31,7 +31,6 @@ import java.util.function.Supplier;
 @Service
 public class ChatOrchestrator {
     private static final Logger log = LoggerFactory.getLogger(ChatOrchestrator.class);
-    private static final int MAX_GENERATION_RETRIES = 3;
 
     private final RedisSessionStore sessions;
     private final QueryAuditService history;
@@ -112,6 +111,7 @@ public class ChatOrchestrator {
         String stage = "SESSION";
         int attempts;
         final List<QueryDiagnostics.AttemptIssue> bindingIssues = new ArrayList<>();
+        final List<QueryDiagnostics.AttemptJoin> joinIssues = new ArrayList<>();
         final List<String> failures = new ArrayList<>();
 
         // Starts diagnostics for a single query.
@@ -121,7 +121,7 @@ public class ChatOrchestrator {
 
         // Captures retry, failure, and token usage details at the current stage.
         QueryDiagnostics snapshot(boolean failed) {
-            return new QueryDiagnostics(attempts, failures, failed ? stage : null, usage.snapshot(), bindingIssues);
+            return new QueryDiagnostics(attempts, failures, failed ? stage : null, usage.snapshot(), bindingIssues, joinIssues);
         }
     }
 
@@ -261,8 +261,8 @@ public class ChatOrchestrator {
         boolean readCache = requestedCache && settings.semanticCache().enabled();
         var diagnostics = new LinkedHashMap<String, Object>();
         diagnostics.put("embeddingModelVersion", version.model());
-        var access = catalog.access(version);
-        if (access.columns().isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
+        var access = catalog.scope(version);
+        if (access.isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
         boolean searchCache = readCache && parent == null;
         var search = searchExact(request.text(), access, searchCache, diagnostics);
         diagnostics.put("semanticCandidates", List.of());
@@ -287,7 +287,7 @@ public class ChatOrchestrator {
         Executed executed;
         if (hit != null) {
             source = "EXACT_MATCH".equals(search.outcome()) ? "EXACT_CACHE" : "SEMANTIC_CACHE";
-            executed = executeCached(request.text(), hit, version, diagnostics, trace);
+            executed = executeCached(request.text(), search, version, diagnostics, trace);
         } else {
             source = parent == null ? "LLM_GENERATED" : "FEEDBACK_CORRECTED";
             diagnostics.put("selectedTables", context.access().columns().keySet());
@@ -300,7 +300,7 @@ public class ChatOrchestrator {
 
     // Looks for an exact approval and records whether the lookup was skipped.
     private SqlTemplateCache.Search searchExact(
-            String question, SchemaCatalogRepository.Access access, boolean enabled,
+            String question, SchemaCatalogRepository.Scope access, boolean enabled,
             Map<String, Object> diagnostics) {
         if (enabled) return timed(diagnostics, "semanticSearchMs", () -> cache.search(question, access));
         diagnostics.put("semanticSearchMs", 0L);
@@ -309,7 +309,7 @@ public class ChatOrchestrator {
 
     // Embeds the question and records the context selected for retrieval.
     private QueryContextRetriever.Context retrieveContext(
-            String question, SchemaCatalogRepository.Access access, boolean readCache,
+            String question, SchemaCatalogRepository.Scope access, boolean readCache,
             Map<String, Object> diagnostics, Trace trace) {
         trace.usage.embeddingCache(EmbeddingCache.MISS);
         var embedding = timed(diagnostics, "embeddingMs",
@@ -326,14 +326,16 @@ public class ChatOrchestrator {
 
     // Checks that a cached template is current before validating and executing it.
     private Executed executeCached(
-            String question, SqlTemplateCache.Hit hit, SchemaCatalogRepository.Version version,
+            String question, SqlTemplateCache.Search search, SchemaCatalogRepository.Version version,
             Map<String, Object> diagnostics, Trace trace) {
+        var hit = search.hit();
         var selected = hit.tables();
         diagnostics.put("selectedTables", selected);
         diagnostics.put("generationAttempts", 0);
         diagnostics.put("exampleCount", 0);
         if (!cache.active(hit, version)) throw stale();
-        return execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected, diagnostics, trace);
+        return execute(question, new SqlGenerator.Candidate(hit.query(), null), version, selected,
+                "EXACT_MATCH".equals(search.outcome()), diagnostics, trace);
     }
 
     // Records a successful execution and builds the response with its diagnostics.
@@ -350,6 +352,7 @@ public class ChatOrchestrator {
         diagnostics.put("validationFailures", List.copyOf(trace.failures));
         var snapshot = trace.snapshot(false);
         diagnostics.put("tokenUsage", snapshot.tokenUsage());
+        if (!snapshot.joinIssues().isEmpty()) diagnostics.put("joinIssues", snapshot.joinIssues());
         if (!snapshot.bindingIssues().isEmpty()) diagnostics.put("bindingIssues", snapshot.bindingIssues());
         history.success(
                 id,
@@ -402,33 +405,65 @@ public class ChatOrchestrator {
             Map<String, Object> diagnostics, Trace trace) {
         var feedback = new LinkedHashSet<SqlCandidateException.Reason>();
         BindingIssue issue = null;
+        var joinFailures = new ArrayList<SqlCandidateException>();
+        var current = context;
         for (int attempt = 1; ; attempt++) {
             trace.stage = "GENERATION";
             trace.attempts = attempt;
             diagnostics.put("generationAttempts", attempt);
             var lastIssue = issue;
+            var attemptContext = current;
+            SqlGenerator.Candidate candidate = null;
             try {
-                var candidate = timed(diagnostics, "generationMs",
-                        () -> generator.generate(question, context, correction, feedback,
+                candidate = timed(diagnostics, "generationMs",
+                        () -> generator.generate(question, attemptContext, correction, feedback,
                                 trace.usage.recorder(Operation.SQL_GENERATION), lastIssue));
                 return execute(question, candidate, context.access().version(), context.access().columns().keySet(),
-                        diagnostics, trace);
+                        false, diagnostics, trace);
             } catch (SqlCandidateException failure) {
                 issue = failure.bindingIssue();
                 if (issue != null) trace.bindingIssues.add(new QueryDiagnostics.AttemptIssue(attempt, issue));
-                if (failure.generatedSql() != null || issue != null || trace.stage.equals("VALIDATION")) {
-                    log.warn("Generated query rejected queryId={} stage={} attempt={} reason={} detail={} bindingIssue={}",
-                            trace.queryId, trace.stage, attempt, failure.reasonCode, failure.reason.guidance, issue);
-                }
+                var join = failure.joinIssue();
+                if (join != null) trace.joinIssues.add(new QueryDiagnostics.AttemptJoin(attempt, join));
+                if (candidate != null || failure.generatedSql() != null || issue != null || join != null)
+                    logRejected(trace, candidate, failure, failure.reason.guidance);
                 trace.failures.add(failure.reason.name());
                 if (failure.reason == SqlCandidateException.Reason.CALCULATION
-                        || attempt > MAX_GENERATION_RETRIES) throw failure;
+                        || attempt > settings.execution().maxGenerationRetries()) throw failure;
+                if (join != null) {
+                    if (joinFailures.stream().anyMatch(failure::repeatsJoin)) throw failure;
+                    if (joinFailures.isEmpty()) {
+                        var version = context.access().version();
+                        if (!version.equals(catalog.version())) throw stale();
+                        var selected = context.access().columns().keySet();
+                        var fresh = catalog.scope(version).restrict(selected);
+                        // Resolve implicit catalog labels on both sides before comparing snapshots.
+                        if (!fresh.restrict(selected).equals(context.access().restrict(selected))) throw stale();
+                    }
+                    joinFailures.add(failure);
+                    // Rebuild once without examples. Protect all scoped relationship endpoints from pruning.
+                    current = new QueryContextRetriever.Context(context.access(), context.chunks(), List.of(),
+                            context.rules(), context.access().columns().keySet(), join);
+                }
                 log.warn("Query retry queryId={} stage={} attempt={} reason={}",
                         trace.queryId, trace.stage, attempt, failure.reasonCode);
                 feedback.add(failure.reason);
                 diagnostics.put("retryReasons", feedback);
+            } catch (ApiException failure) {
+                if (candidate != null) logRejected(trace, candidate, failure, failure.reasonCode);
+                throw failure;
             }
         }
+    }
+
+    private void logRejected(Trace trace, SqlGenerator.Candidate candidate, ApiException failure, String detail) {
+        var rejection = failure instanceof SqlCandidateException e ? e : null;
+        String source = candidate != null && candidate.plan() != null ? "PLAN" : "LLM";
+        String sql = candidate != null ? candidate.generatedSql() : rejection == null ? null : rejection.generatedSql();
+        log.warn("Generated query rejected queryId={} stage={} attempt={} reason={} detail={} bindingIssue={} joinIssue={} source={} generatedSql={}",
+                trace.queryId, trace.stage, trace.attempts, failure.reasonCode, detail,
+                rejection == null ? null : rejection.bindingIssue(), rejection == null ? null : rejection.joinIssue(),
+                source, RejectedSql.describe(trace.queryId, trace.attempts, source, sql));
     }
 
     // Validates and executes a candidate against the current catalog, then describes the result.
@@ -436,18 +471,28 @@ public class ChatOrchestrator {
             String question,
             SqlGenerator.Candidate candidate,
             SchemaCatalogRepository.Version version,
-            Set<String> selected,
+            Set<String> selected, boolean exactMatch,
             Map<String, Object> diagnostics, Trace trace) {
         trace.stage = "VALIDATION";
         if (!version.equals(catalog.version())) throw stale();
-        var validated = validator.validateForQuestion(candidate.query(), catalog.access(version).restrict(selected), question);
+        var access = catalog.scope(version).restrict(selected);
+        SqlValidator.ValidatedQuery validated;
+        if (exactMatch) {
+            validated = validator.validateExactMatch(candidate.query(), access, question);
+        } else if (candidate.plan() != null) {
+            validated = validator.validatePlan(candidate.plan(), candidate.query(), access, question);
+            diagnostics.put("analyticalPlan", candidate.plan().operation().name());
+        } else {
+            validated = validator.validateForQuestion(candidate.query(), access, question);
+        }
+        if (validated.movedCountFilter()) diagnostics.put("movedCountFilter", true);
         if (validated.completedEntityKey()) diagnostics.put("completedEntityKey", true);
         if (validated.preservedZeroGroups()) diagnostics.put("preservedZeroGroups", true);
         if (validated.coverageRepaired()) diagnostics.put("preservedCoverage", true);
         var query = validated.query();
         trace.stage = "EXECUTION";
         var result = timed(diagnostics, "executionMs", () -> executor.execute(validated));
-        var rationale = requestRationale(question, validated.staged() || validated.coverageRepaired() || validated.preservedZeroGroups()
+        var rationale = requestRationale(question, validated.staged() || validated.movedCountFilter() || validated.coverageRepaired() || validated.preservedZeroGroups()
                 ? new SqlGenerator.Candidate(query, null) : candidate, query, diagnostics, trace);
         var explanation = explainResult(validated, rationale, result, diagnostics);
         return new Executed(query, result, explanation);

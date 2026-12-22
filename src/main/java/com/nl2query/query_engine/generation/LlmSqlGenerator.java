@@ -32,7 +32,13 @@ public class LlmSqlGenerator implements SqlGenerator {
     public Candidate generate(String question, Context context,
             SqlGenerator.Correction correction, Set<Reason> feedback, TokenUsageRecorder usage, BindingIssue issue) {
         var prompt = strategy.prompt(question, context, correction, feedback, issue);
-        String response = provider.generate(prompt.instructions(), prompt.input() + prompt.prefix(), usage);
+        String instructions = prompt.instructions();
+        var join = context.joinIssue();
+        if (join != null) {
+            String position = join.position() == 0 ? "" : " at JOIN " + join.position();
+            instructions += "\nRelationship error" + position + " (" + join.kind() + "). " + join.kind().guidance;
+        }
+        String response = provider.generate(instructions, prompt.input() + prompt.prefix(), usage);
         if (response == null || response.isBlank()) throw SqlCandidateException.emptyResponse();
         return strategy.parse(prompt.complete(response), context);
     }

@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.generation;
 
+import com.nl2query.query_engine.config.QueryEngineProperties.SqlBudget;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.execution.SqlCandidateException;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
@@ -11,7 +12,7 @@ final class RawSqlResponseParser {
 
     // Extracts a raw SQL statement or reports a rejection or clarification.
     static String statement(String response) {
-        if (response == null || response.isBlank() || response.length() > 4040)
+        if (response == null || response.isBlank() || response.length() > SqlBudget.CHAR_CEILING + 40)
             throw new SqlCandidateException(Reason.FORMAT);
         String raw = response.strip();
         if (raw.equals("CLARIFICATION_REQUIRED"))

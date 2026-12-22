@@ -1,5 +1,6 @@
 package com.nl2query.query_engine.execution;
 
+import com.nl2query.query_engine.config.QueryEngineProperties.SqlBudget;
 import com.nl2query.query_engine.common.BindingIssue;
 import com.nl2query.query_engine.common.ApiException;
 
@@ -29,7 +30,7 @@ public record ParameterizedQuery(String sql, Map<String, Object> values, Map<Str
     public ParameterizedQuery {
         if (sql == null
                 || sql.isBlank()
-                || sql.length() > 4000
+                || sql.length() > SqlBudget.CHAR_CEILING
                 || !values.keySet().equals(types.keySet())) throw ApiException.rejected();
         sql = sql.strip().replaceFirst(";$", "").strip();
         if (sql.isEmpty() || sql.contains(";")) throw ApiException.rejected();

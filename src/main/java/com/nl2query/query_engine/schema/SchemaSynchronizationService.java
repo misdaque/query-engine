@@ -276,13 +276,7 @@ public class SchemaSynchronizationService {
                                         ids.get(link.source()),
                                         ids.get(link.target()),
                                         name,
-                                        json.writeValueAsString(
-                                                List.of(
-                                                        Map.of(
-                                                                "sourceColumn",
-                                                                link.sourceColumn(),
-                                                                "targetColumn",
-                                                                link.targetColumn())))));
+                                        json.writeValueAsString(link.columns())));
     }
 
     // Upserts the table vectors for this schema and embedding model.

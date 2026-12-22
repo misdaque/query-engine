@@ -94,13 +94,15 @@ public class CategoryCatalog {
                        CASE WHEN t.typtype = 'e' THEN ARRAY(
                            SELECT enumlabel::text FROM pg_catalog.pg_enum WHERE enumtypid = t.oid
                        ) END
-                FROM pg_catalog.pg_class r
-                JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+                FROM unnest(?::text[]) AS selected(qualified)
+                JOIN pg_catalog.pg_namespace n ON n.nspname = split_part(selected.qualified, '.', 1)::name
+                JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid
+                    AND r.relname = split_part(selected.qualified, '.', 2)::name
                 JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
                 JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
                 LEFT JOIN pg_catalog.pg_constraint k ON k.conrelid = r.oid AND k.contype = 'c'
                     AND k.convalidated AND k.conkey = ARRAY[a.attnum] AND t.oid IN ('pg_catalog.text'::regtype,'pg_catalog.varchar'::regtype)
-                WHERE n.nspname || '.' || r.relname = ANY(?)
+                WHERE n.nspname || '.' || r.relname = selected.qualified
                     AND (k.oid IS NOT NULL OR t.typtype = 'e')
                     AND n.nspname ~ '^[a-z_][a-z0-9_]*$' AND r.relname ~ '^[a-z_][a-z0-9_]*$'
                     AND has_column_privilege(r.oid, a.attnum, 'SELECT')

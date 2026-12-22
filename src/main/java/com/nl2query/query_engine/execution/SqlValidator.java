@@ -3,9 +3,11 @@ package com.nl2query.query_engine.execution;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
 import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.common.BindingIssue;
+import com.nl2query.query_engine.common.JoinIssue;
 import com.nl2query.query_engine.common.BindingIssue.Clause;
 import com.nl2query.query_engine.common.BindingIssue.Kind;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
+import com.nl2query.query_engine.schema.SchemaLink;
 
 import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.expression.*;
@@ -17,7 +19,11 @@ import net.sf.jsqlparser.expression.operators.relational.IsNullExpression;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.*;
 import net.sf.jsqlparser.statement.select.*;
+import net.sf.jsqlparser.util.TablesNamesFinder;
 
+import com.nl2query.query_engine.config.QueryEngineProperties;
+import com.nl2query.query_engine.config.QueryEngineProperties.SqlBudget;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
@@ -29,6 +35,21 @@ import java.util.*;
  */
 @Component
 public class SqlValidator {
+    private final SqlBudget budget;
+
+    public SqlValidator() {
+        this(SqlBudget.DEFAULT);
+    }
+
+    @Autowired
+    public SqlValidator(QueryEngineProperties properties) {
+        this(properties.execution().sql());
+    }
+
+    SqlValidator(SqlBudget budget) {
+        this.budget = budget;
+    }
+
     public String generationQuestion(String question, Access access) {
         var plan = StagedQuery.requested(question);
         return plan == null ? question : plan.inputQuestion(question, access);
@@ -55,11 +76,13 @@ public class SqlValidator {
         final Set<String> enumParameters;
         private final Set<Repair> repairs;
         final StagedQuery stage;
+        final Map<Join, List<SchemaLink>> relationships;
 
         public boolean staged() { return stage != null; }
 
         private ValidatedQuery(ValidatedQuery base, StagedQuery stage) {
             this.stage = stage;
+            relationships = base.relationships;
             query = stage.compile(base);
             select = base.select;
             resolved = base.resolved;
@@ -69,6 +92,7 @@ public class SqlValidator {
             repairs = base.repairs;
         }
 
+        public boolean movedCountFilter() { return repairs.contains(Repair.COUNT_FILTER); }
         public boolean coverageRepaired() { return repairs.contains(Repair.COVERAGE); }
         public boolean completedEntityKey() { return repairs.contains(Repair.IDENTITY); }
         public boolean preservedZeroGroups() { return repairs.contains(Repair.ZERO_GROUPS); }
@@ -79,6 +103,7 @@ public class SqlValidator {
         // Captures the verified statement, bindings, and table access for execution.
         private ValidatedQuery(Check check, PlainSelect select, Set<Repair> repairs) {
             stage = null;
+            relationships = Collections.unmodifiableMap(check.relationships);
             this.repairs = Set.copyOf(repairs);
             this.query = check.canonicalQuery();
             this.enumParameters = Set.copyOf(check.enumParameters);
@@ -94,7 +119,26 @@ public class SqlValidator {
         }
     }
 
-    private enum Repair { COVERAGE, IDENTITY, ZERO_GROUPS }
+    private enum Repair { COVERAGE, IDENTITY, ZERO_GROUPS, COUNT_FILTER }
+
+    // Rebuild using live access so changed keys or relationship paths cannot silently
+    // substitute a different query between generation and execution.
+    public ValidatedQuery validatePlan(AnalyticalPlan plan, ParameterizedQuery query, Access access, String question) {
+        plan.verifyCutoff(query, question);
+        if (!plan.sql(access).equals(query.sql())) throw SqlCandidateException.link(JoinIssue.Kind.PLAN_CHANGED, 0, null);
+        var expected = StagedQuery.requested(question);
+        var stage = plan.stage();
+        if (expected != null && !expected.equals(stage)) throw new SqlCandidateException(Reason.GROUPING);
+        if (stage == null) return validateForQuestion(query, access, question);
+        return staged(validate(query, access), stage);
+    }
+
+    // Only an approved exact match may supply a canonical stage without a generation plan.
+    public ValidatedQuery validateExactMatch(ParameterizedQuery query, Access access, String question) {
+        if (query.sql().startsWith(StagedQuery.PREFIX) && StagedQuery.requested(question) == null)
+            return validate(query, access);
+        return validateForQuestion(query, access, question);
+    }
 
     // Reparse every edit under the same access, with further repairs disabled.
     public ValidatedQuery validateForQuestion(ParameterizedQuery query, Access access, String question) {
@@ -104,9 +148,9 @@ public class SqlValidator {
             if (!checked.stage.equals(plan)) throw new SqlCandidateException(Reason.GRAMMAR);
             return checked;
         }
-        var base = validateBase(query, access, question);
+        var base = validateBase(query, access, question, plan == null);
         // Staged inputs have a fixed layout. Their outer SELECT exposes the entity key.
-        if (plan != null) return new ValidatedQuery(base, plan);
+        if (plan != null) return staged(base, plan);
         if (!EntityGrouping.projectGroupedKeys(base)) return base;
         var repairs = EnumSet.noneOf(Repair.class);
         repairs.addAll(base.repairs);
@@ -116,11 +160,11 @@ public class SqlValidator {
                 access, null, repairs);
     }
 
-    private ValidatedQuery validateBase(ParameterizedQuery query, Access access, String question) {
+    private ValidatedQuery validateBase(ParameterizedQuery query, Access access, String question, boolean completeIdentity) {
         var repairs = EnumSet.noneOf(Repair.class);
         var checked = validate(query, access, question, repairs);
         if (ZeroGroupFilter.move(checked, question)) repairs.add(Repair.ZERO_GROUPS);
-        var missing = EntityGrouping.missingKeys(checked, question);
+        List<Column> missing = completeIdentity ? EntityGrouping.missingKeys(checked, question) : List.of();
         if (!missing.isEmpty()) repairs.add(Repair.IDENTITY);
         if (checked.repairs.equals(repairs)) return checked;
         missing.forEach(checked.select.getGroupBy()::addGroupByExpression);
@@ -128,11 +172,31 @@ public class SqlValidator {
                 access, null, repairs);
     }
 
+    // The fixed outer SQL contributes to statement length, but is never parsed as model input.
+    private ValidatedQuery staged(ValidatedQuery base, StagedQuery stage) {
+        var result = new ValidatedQuery(base, stage);
+        checkLength(result.query().sql());
+        return result;
+    }
+
+    // Table discovery narrows metadata reads for stored SQL. The normal parser and
+    // access checks still verify the entire statement before it can be used.
+    public Set<String> tablesForStoredQuery(ParameterizedQuery query) {
+        checkLength(query.sql());
+        var input = query.sql().startsWith(StagedQuery.PREFIX) ? StagedQuery.unpack(query).input() : query;
+        checkTemplateSyntax(input.sql());
+        try {
+            return TablesNamesFinder.findTables(input.sql());
+        } catch (JSQLParserException | RuntimeException e) {
+            throw new SqlCandidateException(Reason.GRAMMAR);
+        }
+    }
+
     public ValidatedQuery validate(ParameterizedQuery query, Access access) {
         if (query.sql().startsWith(StagedQuery.PREFIX)) {
             var stored = StagedQuery.unpack(query);
             var base = validate(stored.input(), access, null, Set.of());
-            var checked = new ValidatedQuery(base, stored.plan());
+            var checked = staged(base, stored.plan());
             if (!checked.query().sql().equals(query.sql())) throw new SqlCandidateException(Reason.GRAMMAR);
             return checked;
         }
@@ -145,6 +209,11 @@ public class SqlValidator {
         checkTemplateSyntax(sql);
         try {
             var select = parseSelect(sql);
+            if (question != null && normalizeCountJoin(select, query)) {
+                repairs.add(Repair.COUNT_FILTER);
+                return validate(new ParameterizedQuery(select.toString(), query.values(), query.types()),
+                        access, null, repairs);
+            }
             var check = new Check(access, query, null);
             check.verify(select);
             if (!check.coverageJoins.isEmpty()) {
@@ -187,6 +256,8 @@ public class SqlValidator {
             String sql = original.sql();
             checkRawSyntax(sql);
             var select = parseSelect(sql);
+            if (normalizeCountJoin(select, original))
+                return parameterize(new ParameterizedQuery(select.toString(), original.values(), original.types()), access);
             var bindings = new LiteralBindings(original);
             new Check(access, original, bindings).verify(select);
             return bindings.query(select);
@@ -201,24 +272,40 @@ public class SqlValidator {
         }
     }
 
+    private static boolean normalizeCountJoin(PlainSelect select, ParameterizedQuery original) {
+        if (select.getHaving() == null || select.getJoins() == null || original.sql().contains("'")) return false;
+        // Reject parser omissions before rewriting, then reparse under the full grammar.
+        return Check.compact(original.sql()).equals(Check.compact(select.toString()))
+                && CountJoin.moveNullTest(select, original);
+    }
+
+    private void checkLength(String sql) {
+        if (sql.length() > budget.maxChars()) throw new SqlCandidateException(Reason.GRAMMAR);
+    }
+
+    private void checkBudget(String sql) {
+        checkLength(sql);
+        if (sql.chars().filter(c -> c == '(').count() > budget.maxParentheses()
+                || sql.split("\\s+").length > budget.maxTokens())
+            throw new SqlCandidateException(Reason.GRAMMAR);
+    }
+
     // Checks the allowed characters and input limits for a parameterized template.
     private void checkTemplateSyntax(String sql) {
         if (sql.contains("'")) throw new SqlCandidateException(Reason.LITERAL);
+        checkBudget(sql);
         if (sql.contains("--")
                 || !sql.matches("[-+a-zA-Z0-9_.,:()*/=<>! \\n\\r\\t]+")
                 || sql.contains("/*")
-                || sql.contains("*/")
-                || sql.chars().filter(c -> c == '(').count() > 24
-                || sql.split("\\s+").length > 300) throw new SqlCandidateException(Reason.GRAMMAR);
+                || sql.contains("*/")) throw new SqlCandidateException(Reason.GRAMMAR);
     }
 
     // Checks raw model SQL before parsing and binding its literals.
-    private static void checkRawSyntax(String sql) {
+    private void checkRawSyntax(String sql) {
+        checkBudget(sql);
         if (!sql.regionMatches(true, 0, "SELECT", 0, 6)
                 || sql.contains("/*") || sql.contains("*/") || sql.contains("--")
-                || sql.contains("\\") || sql.contains("$") || sql.contains("\u0000")
-                || sql.chars().filter(c -> c == '(').count() > 24
-                || sql.split("\\s+").length > 300)
+                || sql.contains("\\") || sql.contains("$") || sql.contains("\u0000"))
             throw new SqlCandidateException(Reason.GRAMMAR);
     }
 
@@ -228,6 +315,19 @@ public class SqlValidator {
         if (statements.size() != 1 || !(statements.get(0) instanceof PlainSelect select))
             throw new SqlCandidateException(Reason.GRAMMAR);
         return select;
+    }
+
+    static List<EqualsTo> joinTerms(Join join) {
+        if (join.getOnExpressions().size() != 1) throw new SqlCandidateException(Reason.LINK);
+        var terms = new ArrayList<EqualsTo>();
+        var on = join.getOnExpressions().iterator().next();
+        while (on instanceof AndExpression and && and.getRightExpression() instanceof EqualsTo eq) {
+            terms.add(eq);
+            on = and.getLeftExpression();
+        }
+        if (!(on instanceof EqualsTo eq)) throw new SqlCandidateException(Reason.LINK);
+        terms.add(eq);
+        return terms.reversed();
     }
 
     /**
@@ -241,6 +341,7 @@ public class SqlValidator {
         final Set<String> referencedTables = new HashSet<>();
         final Map<String, String> tables = new HashMap<>();
         final Set<String> aliases = new HashSet<>();
+        final Map<Join, List<SchemaLink>> relationships = new IdentityHashMap<>();
         final Map<Set<String>, Join> innerEqualities = new HashMap<>();
         final List<Join> coverageJoins = new ArrayList<>();
         final Map<Column, String> resolved = new IdentityHashMap<>();
@@ -352,22 +453,59 @@ public class SqlValidator {
             return new Field(original, table, name);
         }
 
-        // Validates a join to a new table and reconstructs its SQL.
+        // Match the complete ON clause to one approved constraint, in either operand order.
         String join(Join join) {
-            var previous = Set.copyOf(tables.values());
-            String right = table(join.getFromItem());
-            if (join.getOnExpressions().size() != 1
-                    || !(join.getOnExpressions().iterator().next() instanceof EqualsTo eq))
-                throw new SqlCandidateException(Reason.LINK);
-            var a = field(eq.getLeftExpression());
-            var b = field(eq.getRightExpression());
-            if (previous.contains(a.table()) == previous.contains(b.table()))
-                throw new SqlCandidateException(Reason.LINK);
-            requireLink(a, b);
-            if (!join.isLeft())
-                innerEqualities.put(Set.of(a.table() + "." + a.name(), b.table() + "." + b.name()), join);
+            String declaration = table(join.getFromItem());
+            String right = ((Table) join.getFromItem()).getFullyQualifiedName();
+            var pairs = new HashSet<Set<String>>();
+            var sql = new StringJoiner(" AND ");
+            List<EqualsTo> terms;
+            try {
+                terms = joinTerms(join);
+            } catch (SqlCandidateException invalid) {
+                throw joinFailure(join, JoinIssue.Kind.ON_PREDICATE);
+            }
+            for (var eq : terms) {
+                if (!(eq.getLeftExpression() instanceof Column) || !(eq.getRightExpression() instanceof Column))
+                    throw joinFailure(join, JoinIssue.Kind.ON_PREDICATE);
+                var a = field(eq.getLeftExpression());
+                var b = field(eq.getRightExpression());
+                if (a.table().equals(right) == b.table().equals(right)
+                        || !pairs.add(Set.of(a.table() + "." + a.name(), b.table() + "." + b.name())))
+                    throw joinFailure(join, JoinIssue.Kind.INVALID_ENDPOINT);
+                sql.add(a.sql() + " = " + b.sql());
+            }
+            var matches = access.joins().stream()
+                    .filter(link -> link.source().equals(right) || link.target().equals(right))
+                    .filter(link -> link.columns().size() == pairs.size() && link.equalities().equals(pairs))
+                    .distinct().toList();
+            if (matches.isEmpty()) {
+                var kind = JoinIssue.Kind.NO_DIRECT_LINK;
+                var endpoints = new HashSet<String>();
+                for (var pair : pairs) for (String field : pair)
+                    endpoints.add(field.substring(0, field.lastIndexOf('.')));
+                for (var link : access.joins()) {
+                    if (!endpoints.contains(link.source()) || !endpoints.contains(link.target())) continue;
+                    kind = JoinIssue.Kind.KEY_MISMATCH;
+                    if (link.equalities().containsAll(pairs)) {
+                        kind = JoinIssue.Kind.PARTIAL_KEY;
+                        break;
+                    }
+                }
+                throw joinFailure(join, kind);
+            }
+            relationships.put(join, matches);
+            if (!join.isLeft() && pairs.size() == 1) innerEqualities.put(pairs.iterator().next(), join);
             String kind = join.isLeft() ? " LEFT" : join.isInner() ? " INNER" : "";
-            return kind + " JOIN " + right + " ON " + a.sql() + " = " + b.sql();
+            return kind + " JOIN " + declaration + " ON " + sql;
+        }
+
+        private SqlCandidateException joinFailure(Join join, JoinIssue.Kind kind) {
+            String shape = compact(join.getOnExpressions().toString());
+            var aliases = java.util.regex.Pattern.compile("(?<![a-z0-9_.])([a-z_][a-z0-9_]*)\\.").matcher(shape);
+            shape = aliases.replaceAll(m -> tables.getOrDefault(m.group(1), m.group(1)) + ".");
+            return SqlCandidateException.link(kind, relationships.size() + 1,
+                    join.isLeft() + ":" + ((Table) join.getFromItem()).getFullyQualifiedName() + ":" + shape);
         }
 
         // Requires an approved relationship between two resolved fields.
@@ -375,7 +513,7 @@ public class SqlValidator {
             if (a.table().equals(b.table()) || access.joins().stream().noneMatch(link ->
                     link.matches(a.table(), a.name(), b.table(), b.name())
                             || link.matches(b.table(), b.name(), a.table(), a.name())))
-                throw new SqlCandidateException(Reason.LINK);
+                throw SqlCandidateException.link(JoinIssue.Kind.LOOKUP_KEY, 0, a.table() + "." + a.name() + "=" + b.table() + "." + b.name());
         }
 
         // Each lookup resolves its own aliases. Only its validated parameter names escape.
@@ -589,7 +727,8 @@ public class SqlValidator {
         boolean isEntityKey(Field field) {
             return access.primaryKey(field.table()).filter(field.name()::equals).isPresent()
                     || access.joins().stream().anyMatch(link ->
-                            link.source().equals(field.table()) && link.sourceColumn().equals(field.name()));
+                            link.columns().size() == 1 && link.source().equals(field.table())
+                                    && link.columns().getFirst().sourceColumn().equals(field.name()));
         }
 
         // Validates a projected column or supported aggregate expression.
@@ -621,7 +760,7 @@ public class SqlValidator {
         }
 
         // Normalizes case and whitespace for the reconstructed SQL comparison.
-        String compact(String sql) {
+        static String compact(String sql) {
             return sql.toLowerCase(Locale.ROOT)
                     .replaceAll("\\s+", " ")
                     .replaceAll("\\s*([-+(),.*/=<>])\\s*", "$1");

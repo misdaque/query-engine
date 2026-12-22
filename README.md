@@ -116,6 +116,12 @@ On a fresh installation the sample query should return **39 employees**. Repeat 
 
 ### Dynamic business catalog
 
+Each application instance keeps one in-memory directory of table names and catalog IDs, keyed by schema version, policy version and embedding identity. After adding, removing or renaming tables, run the existing schema sync. The next request for the published version loads a new directory. An empty bootstrap directory is never cached.
+
+Retrieval keeps verified table mentions even when they fall outside the nearest vector matches. It checks nearby approved relationships in batches. If a named table or an approved rule dependency needs a longer path, one additional query reads the current readable relationship endpoints. A breadth-first search connects the highest-ranked starting table to the other targets. Vector rank and then table name break ties. Only selected tables supply full column metadata. Execution rechecks the current version, permissions, links and live category declarations. Stored queries use their parsed table references to narrow the lookup and still undergo normal SQL validation.
+
+The retrieval `top-k` setting limits vector candidates. The optional `nl2sql.retrieval.max-optional-tables` setting defaults to `top-k` and limits extra neighboring tables independently. Zero keeps only anchors, required rule inputs and connecting paths. A single anchor without external dependencies then skips neighbor discovery. Required bridge tables do not consume those slots. The prompt keeps the original context when it fits. If it exceeds `max-context-chars`, the engine first omits saved examples, then removes optional leaf tables, then narrows wide tables to keys, relationship endpoints, explicitly mentioned fields and declared rule inputs. It requests clarification if the reduced prompt still exceeds the budget. These reductions affect the model input only.
+
 On manual sync, the engine reads PostgreSQL metadata in bulk from the configured business datasource. It reads no business rows during discovery. New tables need no Java registration. PostgreSQL schema usage and column SELECT privileges of the configured login determine what the demo can discover. Every caller shares that scope. The knowledge and business databases must remain separate.
 
 | Sample installation | Tables and table chunks | Columns | Single-column foreign keys |
@@ -123,7 +129,7 @@ On manual sync, the engine reads PostgreSQL metadata in bulk from the configured
 | Standard setup | 18 | 77 | 17 |
 | Standard setup plus HR history | 22 | 97 | 21 |
 
-Counts depend on your database. Discovery includes ordinary and partitioned business tables, including those in public. It skips PostgreSQL system namespaces, temporary and extension-owned tables, and identifiers outside the supported lowercase identifier grammar. Views, quoted mixed-case names, composite joins and self-joins are outside the current SQL grammar. Tables without a primary key remain queryable. Composite keys are never reduced to a single join condition. The validator requires an actual foreign key, including the exact column on each side when their names differ.
+Counts depend on your database. Discovery includes ordinary and partitioned business tables, including those in public. It skips PostgreSQL system namespaces, temporary and extension-owned tables, and identifiers outside the supported lowercase identifier grammar. Views, quoted mixed-case names and self-joins are outside the current SQL grammar. Tables without a primary key remain queryable. After catalog synchronization, each validated foreign key is available as one relationship when all its columns are readable. For composite keys, use every approved equality in the same ON clause joined by AND. Pair order and operand direction may vary. Partial keys, mixed relationships and additional filters in ON are rejected.
 
 [Demo vocabulary](src/main/resources/demo-vocabulary.properties) supplies optional labels, synonyms and descriptions. An unlisted table defaults to its physical name with underscores converted to spaces and its schema as the domain. PostgreSQL comments enrich the text sent to the configured provider. Keep sensitive data out of comments. Set `--nl2sql.vocabulary=` to use database metadata alone or set `--nl2sql.vocabulary=file:/path/to/vocabulary.properties` to supply your own labels. Business definitions live in the knowledge database.
 
@@ -273,7 +279,7 @@ nl2sql:
     example-retrieval-threshold: 0.80
 ```
 
-Both thresholds are inclusive. Set a positive `top-k` and keep `0 <= example-retrieval-threshold <= min-similarity <= 1`. The separate `nl2sql.retrieval.top-k` limits schema chunks. Vector-based semantic hits report `source=SEMANTIC_CACHE`, the selected `templateId` and `similarityScore`. The engine runs the SQL against current data.
+Both thresholds are inclusive. Set a positive `top-k` and keep `0 <= example-retrieval-threshold <= min-similarity <= 1`. The separate `nl2sql.retrieval.top-k` controls schema retrieval as described above. Vector-based semantic hits report `source=SEMANTIC_CACHE`, the selected `templateId` and `similarityScore`. The engine runs the SQL against current data.
 
 In Swagger, add `"readSemanticCache": false` to the JSON body of a guest question, session question or refinement. For example, send this to `POST /api/v1/chat/query/guest`.
 
@@ -367,15 +373,44 @@ ChatOrchestrator coordinates the stages. Separate provider interfaces isolate HT
 
 Both paths pass through JSqlParser and a restricted SELECT grammar, then typed named bindings, an enforced read-only business transaction, a three-second statement timeout and a 1,000-row cap. The grammar covers simple comparisons with AND, approved joins, aggregates, grouping, aggregate filters and ordering. Use `column IS NULL` or `column IS NOT NULL` to check for missing or recorded values without a binding. A WHERE filter may use `IN` or `=` with a single-level subquery that selects one related key from one approved table. Its WHERE must still include a typed parameter filter. Use `IN` for multi-row results. Correlated lookups, deeper nesting, CTEs and arbitrary expressions are rejected.
 
-On a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, unsupported calculations flagged as `CALCULATION`, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+By default, on a cache miss the engine allows one generation and up to three corrections across malformed responses, invalid bindings, SQL validation failures, and PostgreSQL grammar or scalar cardinality errors. Each retry keeps the original question, schema and refinement and adds fixed guidance about prior failures. The engine checks every candidate against the current policy. Explicit refusals, clarification requests, unsupported calculations flagged as `CALCULATION`, stale schemas, timeouts and provider errors stop immediately. Successful responses include `diagnostics.generationAttempts` (zero for cache hits) and `retryReasons` when a correction was needed.
+
+### Operational limits
+
+These settings apply across schemas. Set them in `application.yml` under `nl2sql`. The defaults preserve the previous behavior.
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `retrieval.top-k` | 10 | Vector candidates |
+| `retrieval.max-optional-tables` | Follows `top-k` | Extra tables beyond required paths, zero or greater |
+| `retrieval.max-context-chars` | 10000 | Dynamic prompt character budget |
+| `retrieval.max-rules` | 6 | Maximum selected business rules |
+| `execution.max-generation-retries` | 3 | Zero to three corrections after the first attempt |
+| `execution.sql.max-chars` | 4000 | SQL length including any generated stage wrapper |
+| `execution.sql.max-tokens` | 300 | Whitespace-separated tokens in the input SELECT |
+| `execution.sql.max-parentheses` | 24 | Opening parentheses in the input SELECT |
+| `execution.max-rows` | 1000 | Returned rows, up to 10000 |
+| `execution.statement-timeout-ms` | 3000 | Database statement timeout, up to 60000 ms |
+
+The three SQL budgets accept positive values up to the defaults. They apply to generated SQL and cached templates. For staged queries, the parser checks the inner SELECT and validates the engine-generated wrapper separately. Expression depth, permitted syntax, access checks and the explicit SQL LIMIT ceiling of 1000 remain independent of these budgets.
 
 ### Entity grouping and categorical filters
 
-For explicit entity questions such as “which …”, “for each …” or “per …”, the engine can complete a missing primary key in an existing aggregate group. The question must identify one joined parent whose display field is projected and grouped. The engine keeps the other dimensions and validates the full statement again. An approved template needing this change is skipped. The success diagnostic `completedEntityKey` identifies a repair. Composite keys are available for grouping only when all catalog components are readable. Existing single-key rules for distinct counts and joins still apply.
+Ordinary SQL and structured groups use the same identity check. For explicit entity requests such as “by …”, “for each …” or “per …”, the engine can complete a missing key for a single source or a joined parent whose display field is projected and grouped. Separate phrases such as “per team per round” can identify multiple parents. Ambiguous labels and explicit attribute groups are left unchanged. The engine projects complete grouped keys, retains other dimensions and validates the edited statement again. An approved template needing this change is skipped. The success diagnostic `completedEntityKey` identifies a repair. Composite keys are available for grouping only when all catalog components are readable. Distinct key counts and single-column lookups still require independently approved single-column keys.
 
 The engine reads PostgreSQL enum labels and simple validated text or varchar membership checks from live metadata when loading access. It does not sample business rows. Equality and inequality filters prefer an exact spelling, then a unique case-insensitive match. Ambiguous or unknown categorical values require clarification. Free text and unsupported check expressions do not trigger normalization. The response, explanation and audit use the executed bindings.
 
 Optional operator-approved mappings go in `nl2sql.categories.aliases` as a list of entries with `column` (fully qualified), `input` and `target`. Only a unique target that exists in the declared domain can resolve an otherwise unknown spelling. No aliases are enabled by default.
+
+### Structured analytical plans
+
+In structured generation, the model can return a single `plan` with `sql` set to null in the same response. The plan names one stored measure, an aggregate, grouping dimensions, an optional entity display field and typed row filters. It uses fully qualified catalog fields. The engine supplies the entity key and joins. The `analyticalPlan` diagnostic identifies the operation used.
+
+- `GROUP` supports a single aggregate, including a distinct key count. An entity includes its complete readable primary key. Shared attributes can be grouped independently. A positive per-entity count cutoff can use `having` with operator `>` or `>=` and a named BIGINT parameter. Null tests in `filters` use `IS_NULL` or `IS_NOT_NULL` without a parameter. More complex thresholds continue through ordinary SQL generation.
+- `RANK` and `MONTHLY_RANK` keep all tied leaders. `RANK_LOWEST` and `MONTHLY_RANK_LOWEST` keep all tied minima. `INCREASE` and `DECREASE` compare sums or counts for two chronological calendar months with data in both. These operations use the staged query checks and require a single-column entity key.
+- Planning follows unique shortest child-to-parent paths within the retrieved catalog subset. Equal shortest paths require clarification. The engine rebuilds the candidate with fresh access and validates the SQL and parameters before execution.
+
+The existing SQL contract remains available for group cutoffs, multiple measures, optional matches, expressions and refinements. Exact approved matches can reuse a canonical staged query after revalidation. Semantic matches cannot supply a new stage.
 
 ### Analytical expressions
 
@@ -390,9 +425,10 @@ Analytical expressions are always available during generation and validation. Ca
 
 The engine automatically selects a supported calculation when the question calls for it.
 
-- For a maximum per group with explicit ties, the engine ranks grouped measures and keeps every first-place result. Calendar-month totals roll up daily sums by month and year before ranking. The display order never breaks a tie.
+- For a maximum or minimum per group with explicit ties, the engine ranks grouped measures and keeps every first-place result. Calendar-month totals roll up daily sums or ordinary counts by month and year before ranking. Daily averages and distinct counts cannot be added safely and are rejected. The display order never breaks a tie.
+- For stored measures, comparisons allow a date from a related parent and non-date row filters. The engine checks the actual join equalities to prevent multiplying records. A base amount plus signed changes requires a direct left join to the detail table and no row filters. The path to the entity can include additional parents.
 - For an increase or decrease from one named month to another with records required in both months, the engine compares two monthly totals per entity. Specify the year of the second month and both years when crossing years. An absent month cannot qualify. A record with no signed changes can still contribute its base value.
-- The model supplies one grouped SELECT with four fields in order (partition or date, single-column entity key, display field, measure). The engine checks that SELECT under the existing access rules and supplies the fixed outer SQL. Cached queries must match a supported form exactly and pass current validation. Semantic rebinding is disabled for these queries. General user-defined CTEs and windows remain unsupported.
+- The plan compiler or the model supplies one grouped SELECT with four fields in order (partition or date, single-column entity key, display field, measure). The engine checks that SELECT under the existing access rules and supplies the fixed outer SQL. Cached queries must match a supported form exactly and pass current validation. Semantic rebinding is disabled for these queries. General user-defined CTEs and windows remain unsupported.
 
 ### Stored values and aggregate filters
 
@@ -419,11 +455,19 @@ To check whether every item has a match, preserve the required items with a left
 | SUM of int8 or numeric | NUMERIC |
 | MIN or MAX | Same as the supported numeric, text or date field |
 
+### Join validation and recovery
+
+A join must match every pair of one approved relationship. A generated query with a single LEFT JOIN can sometimes place a right-side null test after the key equalities in ON. When a positive lower bound on COUNT of a right-side column rules out every unmatched row, the engine can normalize that narrow form to INNER JOIN and WHERE. It revalidates the complete rewritten statement against current access. It does not apply this transformation to zero-inclusive thresholds, COUNT(*), or unrelated measures. The `movedCountFilter` diagnostic identifies this repair during question validation.
+
+For an unresolved relationship, inspect `joinIssue` on the warning and `diagnostics.joinIssues` in history. Join positions are one-based, with zero reserved for lookup and plan failures. Examples include `ON_PREDICATE`, `PARTIAL_KEY`, `KEY_MISMATCH` and `NO_DIRECT_LINK`. A retry checks scoped metadata, omits examples and gives the model fixed guidance for the failure. Repeating the same normalized invalid join stops generation early. The configured retry budget still applies.
+
 ### Query logs and rejection messages
 
-Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. Rejected candidates are logged without SQL text or parameter values. For binding failures, look for `bindingIssue` in the log and `diagnostics.bindingIssues` in the response or saved history. Each entry identifies the attempt, issue and clause, with the parameter name, aggregate and expected and supplied types when available. Structured retries receive the latest issue as data. Structured refinements also receive the previous parameter types when the prompt budget permits. The separate `query_history` audit still stores questions and successful bindings for replay.
+Search the Spring Boot application log for the query ID shown in chat. `ChatOrchestrator` logs successful executions at INFO with the source, execution time and validated SQL. It replaces named parameters and numeric limits with `?`. It logs retries and stopped requests at WARN with the processing stage, attempt count and reason code. For rejected SELECT candidates, WARN includes `generatedSql` with named placeholders retained, inline string and numeric values masked and line breaks removed. `source=LLM` identifies model SQL and `source=PLAN` identifies SQL compiled from a structured plan. Some inputs are marked `[redacted]` or `[unavailable]` when no suitable statement is available. Parameter maps and result rows are excluded. For binding failures, look for `bindingIssue` in the log and `diagnostics.bindingIssues` in the response or saved history. Each entry identifies the attempt, issue and clause, with the parameter name, aggregate and expected and supplied types when available. Structured retries receive the latest issue as data. Structured refinements also receive the previous parameter types when the prompt budget permits. The separate `query_history` audit still stores questions and successful bindings for replay.
 
 For a refusal, the structured model can send a `reason` field and SQL-only models can return a code after `REJECTED`. The application maps `MISSING_DATA`, `MISSING_RELATIONSHIP`, `UNSUPPORTED_CALCULATION`, `READ_ONLY` and `OUT_OF_SCOPE` to guidance in chat. If the reason is absent or unknown, chat explains that the model declined without a specific reason.
+
+To diagnose inline literals temporarily, set `NL2SQL_REJECTED_SQL_LOG_LEVEL=DEBUG` and restart the application. Search for `nl2sql.rejected` and the query ID. The `originalSql` field retains literal values from the generated SELECT with control characters replaced for single-line logging. This can expose sensitive data. Restrict access and retention, then unset the variable and restart to restore the default OFF. Bound parameter values are never appended. The setting cannot recover past failures.
 
 Chat displays a specific message and the query ID. The error response and GET `/api/v1/queries/{queryId}?userId=...` include `diagnostics.generationAttempts`, `validationFailures` in order (including repeats and the final failed candidate), and `failureStage`. For example, `INTENT` with zero attempts means the input was blocked before generation. A model refusal stops in `GENERATION`. An unsupported group filter may finish in `VALIDATION` with `HAVING`. SQL errors during execution use `EXECUTION`. Successful history entries retain any preceding validation failures.
 

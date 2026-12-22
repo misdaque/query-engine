@@ -64,6 +64,37 @@ class CategoryAndIdentityTest {
     }
 
     @Test
+    void distinguishesEntityFromSharedAttributeAcrossDimensions() {
+        var scoped = new Access(null, access.columns(), access.joins(), access.primaryKeys(), Map.of("lab.teams","team"));
+        var query = new ParameterizedQuery("SELECT t.title, e.period, COUNT(*) FROM lab.teams t JOIN lab.events e"
+                + " ON e.team = t.id GROUP BY t.title, e.period", Map.of(), Map.of());
+        assertThat(validator.validateForQuestion(query, scoped, "Count events by team and period").query().sql())
+                .contains("COUNT(*), t.id FROM").endsWith("GROUP BY t.title, e.period, t.id");
+        for (String question : List.of("Count events by team title and period", "Which teams? Group by title instead"))
+            assertThat(validator.validateForQuestion(query, scoped, question).query()).isEqualTo(query);
+        var single = new ParameterizedQuery("SELECT title, COUNT(*) FROM lab.teams GROUP BY title", Map.of(), Map.of());
+        assertThat(validator.validateForQuestion(single, scoped, "Count per team").query().sql())
+                .endsWith("GROUP BY title, teams.id");
+    }
+
+    @Test
+    void completesTwoNamedParentsAndDisambiguatesKeyLabels() {
+        var columns = new HashMap<>(access.columns());
+        columns.put("lab.rounds", Map.of("id","int4","label","text"));
+        var links = new ArrayList<>(access.joins());
+        links.add(new SchemaLink("lab.events","lab.rounds","period","id"));
+        var keys = Map.of("lab.teams","id","lab.rounds","id");
+        var scoped = new Access(null, columns, links, keys, Map.of("lab.teams","team","lab.rounds","round"));
+        var q = new ParameterizedQuery("SELECT t.title, r.label, COUNT(*) FROM lab.events e"
+                + " JOIN lab.teams t ON e.team = t.id JOIN lab.rounds r ON e.period = r.id"
+                + " GROUP BY t.title, r.label", Map.of(), Map.of());
+        assertThat(validator.validateForQuestion(q, scoped, "Count per team per round").query().sql())
+                .contains("t.id, r.id AS entity_key_1").endsWith("GROUP BY t.title, r.label, t.id, r.id");
+        var ambiguous = new Access(null, columns, links, keys, Map.of("lab.teams","group","lab.rounds","group"));
+        assertThat(validator.validateForQuestion(q, ambiguous, "Count per group").query()).isEqualTo(q);
+    }
+
+    @Test
     void completesOnlyEntityGroupsAndRevalidates() {
         var q = new ParameterizedQuery("SELECT t.title, e.period, COUNT(*) FROM lab.teams t JOIN lab.events e"
                 + " ON e.team = t.id GROUP BY t.title, e.period", Map.of(),Map.of());

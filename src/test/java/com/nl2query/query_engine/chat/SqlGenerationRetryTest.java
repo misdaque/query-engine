@@ -55,7 +55,8 @@ class SqlGenerationRetryTest {
                 List.of(new com.nl2query.query_engine.schema.SchemaLink(
                         "academic.student", "academic.department", "department_id", "department_id")), Map.of());
         when(catalog.version()).thenReturn(version);
-        when(catalog.access(version)).thenReturn(access);
+        when(catalog.scope(version)).thenReturn(access);
+        when(settings.execution()).thenReturn(new QueryEngineProperties.Execution(1000, 3000));
         when(settings.semanticCache()).thenReturn(new QueryEngineProperties.Semantic(true, true, 3, 0.90, 0.80));
         var embeddings = mock(EmbeddingService.class);
         when(embeddings.lookup(eq(QUESTION), any())).thenReturn(new EmbeddingService.QuestionEmbedding("vector", false));
@@ -94,7 +95,7 @@ class SqlGenerationRetryTest {
                 Map.of("academic.student", Map.of("department_id", "int4", "student_name", "text")),
                 List.of(), Map.of());
         when(catalog.version()).thenReturn(version);
-        when(catalog.access(version)).thenReturn(access);
+        when(catalog.scope(version)).thenReturn(access);
         when(settings.retrieval()).thenReturn(new QueryEngineProperties.Retrieval(10, 10000, 6));
         when(settings.generation()).thenReturn(mock(QueryEngineProperties.Generation.class));
         var embeddings = mock(EmbeddingService.class);
@@ -133,6 +134,36 @@ class SqlGenerationRetryTest {
     }
 
     @Test
+    void repeatedJoinFailureStopsAfterTargetedRetryEvenWhenAliasesChange() {
+        String response = """
+                {"status":"SUCCESS","sql":"SELECT s.student_name FROM academic.student s JOIN academic.department d ON s.department_id = d.department_id AND s.student_name IS NULL",
+                 "parameters":[],"clarification":null}
+                """;
+        when(provider.generate(anyString(), anyString(), any())).thenReturn(response,
+                response.replace(" s JOIN"," u JOIN").replace("s.","u."));
+        assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true)).isInstanceOfSatisfying(ApiException.class, e -> {
+            assertThat(e.diagnostics.validationFailures()).containsExactly("LINK", "LINK");
+            assertThat(e.diagnostics.joinIssues()).hasSize(2);
+            assertThat(e.diagnostics.joinIssues().getLast().detail().position()).isEqualTo(1);
+        });
+        var prompts = ArgumentCaptor.forClass(String.class);
+        verify(provider, times(2)).generate(prompts.capture(), anyString(), any());
+        assertThat(prompts.getValue()).contains("ON_PREDICATE", "JOIN 1").doesNotContain("academic.student");
+        assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anySatisfy(line -> assertThat(line).contains("generatedSql=SELECT s.student_name", "ON_PREDICATE"));
+        verifyNoInteractions(executor);
+    }
+
+    @Test
+    void failureLogMasksLiteralsAndPreventsInjectedLines() {
+        String sql = "SELECT x FROM demo.data\nWHERE x = 'secret''value' AND y > 123.45 AND z = :value";
+        assertThat(RejectedSql.describe(null, 1, "LLM", sql))
+                .isEqualTo("SELECT x FROM demo.data WHERE x = ? AND y > ? AND z = :value");
+        assertThat(RejectedSql.describe(null, 1, "LLM", sql + " -- secret")).isEqualTo("[redacted]");
+        assertThat(RejectedSql.describe(null, 1, "LLM", "untrusted response")).isEqualTo("[unavailable]");
+    }
+
+    @Test
     void logsOnlyTheExecutedTemplateAndSafeRetryDetails() {
         var id = UUID.randomUUID();
         when(history.begin(any(), any(), any(), isNull(), any())).thenReturn(id);
@@ -164,6 +195,16 @@ class SqlGenerationRetryTest {
         assertThat(events.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
                 .contains("stage=GENERATION", "code=REJECTED", "reason=" + expectedCode)
                 .doesNotContain("private", QUESTION));
+        verifyNoInteractions(executor);
+    }
+
+    @Test
+    void zeroRetriesStillMakesOneGenerationAttempt() {
+        when(settings.execution()).thenReturn(new QueryEngineProperties.Execution(1000, 3000, 0,
+                QueryEngineProperties.SqlBudget.DEFAULT));
+        when(provider.generate(anyString(), anyString(), any())).thenReturn(" ");
+        assertThatThrownBy(() -> chat.askAsGuest(QUESTION, true)).isInstanceOf(ApiException.class);
+        verify(provider).generate(anyString(), anyString(), any());
         verifyNoInteractions(executor);
     }
 
@@ -236,7 +277,10 @@ class SqlGenerationRetryTest {
                 });
         var prompts = ArgumentCaptor.forClass(String.class);
         verify(provider, times(4)).generate(prompts.capture(), eq(QUESTION), any());
-        assertThat(prompts.getAllValues().getFirst()).isEqualTo("rules");
+        assertThat(prompts.getAllValues().getFirst()).startsWith("rules")
+                .contains("Additional supported aggregate expressions").doesNotContain("failed validation");
+        assertThat(prompts.getAllValues()).allSatisfy(prompt ->
+                assertThat(prompt).doesNotContain("private-value", "academic.student"));
         assertThat(prompts.getValue()).contains("Supply exactly the referenced names", "Preserve the original user intent")
                 .doesNotContain("private-value");
         verify(history).fail(any(), any(), anyLong());
