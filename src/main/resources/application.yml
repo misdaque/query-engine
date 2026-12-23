@@ -35,8 +35,14 @@ nl2sql:
   execution:
     max-rows: 1000
     statement-timeout-ms: 3000
+    max-generation-retries: 3
+    sql:
+      max-chars: 4000
+      max-tokens: 300
+      max-parentheses: 24
   retrieval:
     top-k: 10
+    # max-optional-tables defaults to top-k. Set to 0 to keep required tables only.
     max-context-chars: 10000
     max-rules: 6
   semantic-cache:
@@ -80,3 +86,8 @@ nl2sql:
       temperature: 0.0
       max-tokens: 250
       timeout: 60s
+
+# Exact failed SQL can include literal values. Enable temporarily in restricted logs only.
+logging:
+  level:
+    nl2sql.rejected: ${NL2SQL_REJECTED_SQL_LOG_LEVEL:OFF}

@@ -56,7 +56,7 @@ class GuestQueryTest {
                         .build();
         var version = new SchemaCatalogRepository.Version(1, 1, "test");
         when(catalog.version()).thenReturn(version);
-        when(catalog.access(version))
+        when(catalog.scope(version))
                 .thenReturn(
                         new SchemaCatalogRepository.Access(
                                 version,

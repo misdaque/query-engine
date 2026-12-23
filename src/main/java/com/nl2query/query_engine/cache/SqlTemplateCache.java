@@ -8,7 +8,7 @@ import com.nl2query.query_engine.execution.SemanticQueryMatcher;
 import com.nl2query.query_engine.execution.SqlValidator;
 import com.nl2query.query_engine.retrieval.BusinessRules;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
-import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Scope;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -53,7 +53,7 @@ public class SqlTemplateCache {
     private record Match(UUID template, UUID execution, String owner, String question) {}
 
     // Searches approved wording and falls back to literal matching when appropriate.
-    public Search search(String question, Access access) {
+    public Search search(String question, Scope access) {
         if (!config.enabled()) return Search.disabled();
         if (!config.exactEnabled()) return new Search(null, "MISS");
         var exact = approved(question, access, null);
@@ -80,12 +80,12 @@ public class SqlTemplateCache {
     }
 
     // Finds an approval for one exact wording.
-    private Search approved(String question, Access access, String rebindFor) {
+    private Search approved(String question, Scope access, String rebindFor) {
         return lookup(question, access, rebindFor, false);
     }
 
     // Resolves compatible approvals into a reusable hit or a cache outcome.
-    private Search lookup(String question, Access access, String rebindFor, boolean matchLiterals) {
+    private Search lookup(String question, Scope access, String rebindFor, boolean matchLiterals) {
         var matches = findApprovals(question, access.version(), matchLiterals);
         if (matches.isEmpty()) return new Search(null, "MISS");
         if (!matchLiterals && matches.size() > 1) return new Search(null, "AMBIGUOUS");
@@ -139,14 +139,16 @@ public class SqlTemplateCache {
     }
 
     // Loads the original execution, revalidates it, and rebinds values when needed.
-    private Search restore(Match match, Access access, String rebindFor) {
+    private Search restore(Match match, Scope access, String rebindFor) {
         try {
             var source = history.get(match.execution(), match.owner());
             var query = source.executed();
             if (query == null || !access.version().equals(source.version()) || !match.question().equals(source.originalQuestion())) {
                 return new Search(null, "INCOMPATIBLE");
             }
-            var validated = validator.validateForQuestion(query, access, rebindFor == null ? match.question() : rebindFor);
+            var scoped = access.restrict(validator.tablesForStoredQuery(query));
+            var validated = rebindFor == null ? validator.validateExactMatch(query, scoped, match.question())
+                    : validator.validateForQuestion(query, scoped, rebindFor);
             // Never silently substitute a different SQL statement for an approved cache entry.
             if (!validated.query().sql().equals(query.sql())) return new Search(null, "INCOMPATIBLE");
             if (rebindFor != null) {

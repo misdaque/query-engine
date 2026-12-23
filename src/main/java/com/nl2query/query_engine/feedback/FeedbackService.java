@@ -171,7 +171,8 @@ public class FeedbackService {
     private void completeIndexing(Execution record, String vector, UUID feedback, String owner) {
         if (!owns(feedback, owner)) return;
         if (!catalog.version().equals(record.version())) throw ApiException.rejected();
-        validator.validate(record.executed(), catalog.access(record.version()));
+        var access = catalog.scope(record.version()).restrict(validator.tablesForStoredQuery(record.executed()));
+        validator.validate(record.executed(), access);
         publish(record, vector);
         db.update(
                 "update feedback_index_task set"

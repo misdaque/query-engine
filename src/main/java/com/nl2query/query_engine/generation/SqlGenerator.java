@@ -1,6 +1,7 @@
 package com.nl2query.query_engine.generation;
 
 import com.nl2query.query_engine.common.BindingIssue;
+import com.nl2query.query_engine.execution.AnalyticalPlan;
 import com.nl2query.query_engine.execution.BusinessRationale;
 import com.nl2query.query_engine.execution.ParameterizedQuery;
 import com.nl2query.query_engine.execution.SqlCandidateException.Reason;
@@ -17,7 +18,11 @@ import java.util.Set;
  * correction into a parameterized query for validation.
  */
 public interface SqlGenerator {
-    record Candidate(ParameterizedQuery query, BusinessRationale rationale, String generatedSql) {
+    record Candidate(ParameterizedQuery query, BusinessRationale rationale, String generatedSql, AnalyticalPlan plan) {
+        public Candidate(ParameterizedQuery query, BusinessRationale rationale, String generatedSql) {
+            this(query, rationale, generatedSql, null);
+        }
+
         public Candidate(ParameterizedQuery query, BusinessRationale rationale) {
             this(query, rationale, query.sql());
         }

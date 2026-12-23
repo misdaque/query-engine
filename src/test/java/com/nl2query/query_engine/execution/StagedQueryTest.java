@@ -42,6 +42,44 @@ class StagedQueryTest {
     }
 
     @Test
+    void keepsAllLowestTiesAndRollsUpOnlyAdditiveMonthlyCounts() {
+        String counts = SALES.replace("SUM(e.amount)", "COUNT(e.id)");
+        String lowest = MONTH.replace("highest total", "fewest events");
+        var result = validator.validateForQuestion(raw(counts), access, lowest);
+        assertThat(result.query().sql()).contains("SUM(measure)", "ORDER BY measure ASC NULLS LAST", "WHERE place = 1");
+        assertThat(validator.validate(result.query(), access).query()).isEqualTo(result.query());
+        assertThat(QueryExplanationService.explain(result,null,false,2).steps().toString()).contains("lowest");
+        assertThatThrownBy(() -> validator.validateForQuestion(result.query(), access, MONTH))
+                .isInstanceOf(SqlCandidateException.class);
+        assertThatThrownBy(() -> validator.validateForQuestion(raw(counts.replace("COUNT(e.id)", "COUNT(DISTINCT e.unit)")),
+                access, lowest)).isInstanceOf(SqlCandidateException.class);
+        var byRegion = validator.validateForQuestion(raw(counts.replace("e.day", "u.region")), access,
+                GROUP.replace("most", "fewest"));
+        assertThat(byRegion.query().sql()).contains("measure ASC").doesNotContain("DATE_TRUNC");
+    }
+
+    @Test
+    void permitsExtraParentsButRejectsMultiplyingTheRecord() {
+        var columns = new HashMap<>(access.columns());
+        columns.put("lab.units", Map.of("id","int4","zone","int4"));
+        columns.put("lab.zones", Map.of("id","int4","title","text"));
+        columns.put("lab.tags", Map.of("event","int4"));
+        var links = new ArrayList<>(access.joins());
+        links.add(new SchemaLink("lab.units","lab.zones","zone","id"));
+        links.add(new SchemaLink("lab.tags","lab.events","event","id"));
+        var keys = new HashMap<>(access.primaryKeys());
+        keys.put("lab.zones", "id");
+        var scoped = new Access(null, columns, links, keys);
+        String net = NET.replace("u.id, u.title", "z.id, z.title")
+                .replace(" GROUP BY", " JOIN lab.zones z ON z.id = u.zone GROUP BY");
+        var query = validator.validateForQuestion(raw(net), scoped, PERIOD).query();
+        assertThat(validator.validate(query, scoped).query()).isEqualTo(query);
+        assertThatThrownBy(() -> validator.validateForQuestion(raw(net.replace(" GROUP BY",
+                " JOIN lab.tags t ON t.event = e.id GROUP BY")), scoped, PERIOD))
+                .isInstanceOf(SqlCandidateException.class);
+    }
+
+    @Test
     void filtersInsideCountPreserveUnmatchedEntities() {
         var input = validator.parameterize("SELECT u.region, u.id, u.title, COUNT(e.id) FILTER "
                 + "(WHERE e.day < '2025-02-03' AND (e.finish IS NULL OR e.finish > '2025-02-03')) "
@@ -79,6 +117,14 @@ class StagedQueryTest {
         assertThat(validator.stageInstructions(PERIOD.replace("2025","2023"))).isEmpty();
         assertThat(validator.validateForQuestion(raw(NET),access,PERIOD.replace("fell","rose")).query().sql())
                 .contains("later_total - earlier_total AS increase");
+    }
+
+    @Test
+    void comparisonOwnsBothMonthBoundaries() {
+        var query = validator.parameterize(SALES.replace(" GROUP BY", " WHERE e.day > '2024-12-12' GROUP BY")
+                + ", e.id", access);
+        assertThatThrownBy(() -> validator.validateForQuestion(query, access, PERIOD))
+                .isInstanceOf(SqlCandidateException.class);
     }
 
     @Test

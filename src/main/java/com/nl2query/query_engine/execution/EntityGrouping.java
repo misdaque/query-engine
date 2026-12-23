@@ -3,7 +3,6 @@ package com.nl2query.query_engine.execution;
 import com.nl2query.query_engine.execution.SqlValidator.ValidatedQuery;
 import net.sf.jsqlparser.expression.Alias;
 import net.sf.jsqlparser.expression.Function;
-import net.sf.jsqlparser.expression.operators.relational.EqualsTo;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.select.SelectItem;
@@ -24,11 +23,10 @@ final class EntityGrouping {
                 || question.contains(" for each" + noun) || question.contains(" per" + noun);
     }
 
-    private static boolean namesAttribute(String input, String entity, String field) {
-        String noun = words(entity).strip();
+    private static boolean namesAttribute(String input, String prefix, String entity, String field) {
         String attribute = words(field).strip();
-        if (!attribute.startsWith(noun + " ")) attribute = noun + " " + attribute;
-        return requested(input, attribute) || requested(input, attribute + "s");
+        if (!attribute.startsWith(entity + " ")) attribute = entity + " " + attribute;
+        return requested(input, prefix + attribute) || requested(input, prefix + attribute + "s");
     }
 
     // Project only complete keys already present in the verified grouping. A partial
@@ -79,53 +77,67 @@ final class EntityGrouping {
 
     static List<Column> missingKeys(ValidatedQuery verified, String question) {
         var select = verified.select;
-        if (select.getGroupBy() == null || select.getJoins() == null) return List.of();
+        if (select.getGroupBy() == null) return List.of();
         var fields = select.getSelectItems().stream().map(SelectItem::getExpression).toList();
         if (select.getHaving() == null && fields.stream().noneMatch(Function.class::isInstance)) return List.of();
+        String input = words(question);
+        if (input.contains(" instead ")) return List.of();
+        // An explicit grouping takes precedence over the subject of the question.
+        int by = input.indexOf(" by ");
+        String grouping = by < 0 ? input : input.substring(by).replace(" by ", " per ");
         var grouped = new HashSet<String>();
         select.getGroupBy().getGroupByExpressions().forEach(e -> grouped.add(verified.resolved.get(e)));
-        var projected = new HashSet<String>();
-        fields.stream().filter(Column.class::isInstance).forEach(e -> projected.add(verified.resolved.get(e)));
+        var displayed = new HashMap<String, List<String>>();
+        for (var expression : fields) {
+            if (!(expression instanceof Column column)) continue;
+            String field = verified.resolved.get(column);
+            if (grouped.contains(field))
+                displayed.computeIfAbsent(field.substring(0, field.lastIndexOf('.')), k -> new ArrayList<>()).add(field);
+        }
 
         var access = verified.access;
-        String input = words(question);
-        // Explicit attribute grouping and changed grouping instructions take precedence.
-        if (input.contains(" by ") || input.contains(" instead ")) return List.of();
         var sources = new ArrayList<Table>();
         sources.add((Table) select.getFromItem());
-        var parents = new HashSet<String>();
-        for (var join : select.getJoins()) {
-            sources.add((Table) join.getFromItem());
-            var on = (EqualsTo) join.getOnExpressions().iterator().next();
-            String left = verified.resolved.get(on.getLeftExpression());
-            String right = verified.resolved.get(on.getRightExpression());
-            for (var link : access.joins()) {
-                String child = link.source() + "." + link.sourceColumn();
-                String parent = link.target() + "." + link.targetColumn();
-                if ((child.equals(left) && parent.equals(right)) || (child.equals(right) && parent.equals(left)))
-                    parents.add(link.target());
+        var children = new HashMap<String, Set<String>>();
+        if (select.getJoins() != null) {
+            for (var join : select.getJoins()) {
+                sources.add((Table) join.getFromItem());
+                for (var link : verified.relationships.get(join))
+                    children.computeIfAbsent(link.target(), k -> new HashSet<>()).add(link.source());
             }
         }
-        var candidates = sources.stream().filter(source -> {
+
+        // Repeated labels across schemas are ambiguous. Resolve independent phrases separately.
+        var matches = new LinkedHashMap<String, Set<Table>>();
+        for (Table source : sources) {
             String table = source.getFullyQualifiedName();
-            if (!parents.contains(table)) return false;
-            var names = List.of(source.getName(), access.label(table));
-            // A compound entity name may pair a related entity's label with its parent label.
-            boolean compound = access.joins().stream()
-                    .filter(link -> link.target().equals(table) && verified.tables().contains(link.source()))
-                    .anyMatch(link -> requested(input, access.label(link.source()) + " " + access.label(table)));
-            if (!compound && names.stream().noneMatch(n -> requested(input, n))) return false;
-            var displayed = projected.stream().filter(f -> f.startsWith(table + ".") && grouped.contains(f)).toList();
-            return !displayed.isEmpty() && displayed.stream().noneMatch(field -> names.stream().anyMatch(n ->
-                    namesAttribute(input, n, access.label(field))
-                            || namesAttribute(input, n, field.substring(table.length() + 1))));
-        }).toList();
-        if (candidates.size() != 1) return List.of();
-        Table source = candidates.getFirst();
-        String table = source.getFullyQualifiedName();
-        var keys = access.primaryKey(table).map(List::of).orElseGet(() -> access.compositeKeys().getOrDefault(table, List.of()));
-        String qualifier = source.getAlias() == null ? source.getName() : source.getAlias().getName();
-        return keys.stream().filter(key -> !grouped.contains(table + "." + key))
-                .map(key -> new Column(new Table(qualifier), key)).toList();
+            if (!displayed.containsKey(table) || (sources.size() > 1 && !children.containsKey(table))) continue;
+            var prefixes = new ArrayList<String>();
+            prefixes.add("");
+            for (String child : children.getOrDefault(table, Set.of()))
+                prefixes.add(words(access.label(child)).strip() + " ");
+            for (String prefix : prefixes) {
+                for (String name : List.of(source.getName(), access.label(table))) {
+                    String noun = words(name).strip();
+                    String phrase = prefix + noun;
+                    if (!requested(grouping, phrase)) continue;
+                    boolean attribute = displayed.get(table).stream().anyMatch(field ->
+                            namesAttribute(grouping, prefix, noun, access.label(field))
+                            || namesAttribute(grouping, prefix, noun, field.substring(table.length() + 1)));
+                    if (!attribute) matches.computeIfAbsent(phrase, k -> new LinkedHashSet<>()).add(source);
+                }
+            }
+        }
+        var missing = new ArrayList<Column>();
+        for (Table source : matches.values().stream().filter(m -> m.size() == 1)
+                .map(m -> m.iterator().next()).distinct().toList()) {
+            String table = source.getFullyQualifiedName();
+            var keys = access.primaryKey(table).map(List::of)
+                    .orElseGet(() -> access.compositeKeys().getOrDefault(table, List.of()));
+            String qualifier = source.getAlias() == null ? source.getName() : source.getAlias().getName();
+            for (String key : keys)
+                if (grouped.add(table + "." + key)) missing.add(new Column(new Table(qualifier), key));
+        }
+        return missing;
     }
 }

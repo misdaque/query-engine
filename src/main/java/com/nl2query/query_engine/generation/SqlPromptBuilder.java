@@ -1,7 +1,6 @@
 package com.nl2query.query_engine.generation;
 
 import com.nl2query.query_engine.common.BindingIssue;
-import com.nl2query.query_engine.common.ApiException;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever.Context;
 import com.nl2query.query_engine.schema.SchemaLink;
@@ -47,6 +46,11 @@ public class SqlPromptBuilder {
     }
 
     public String input(String question, Context context, SqlGenerator.Correction correction, BindingIssue issue) {
+        return PromptBudget.fit(context, question + (correction == null ? "" : " " + correction.previousSql()),
+                budget, selected -> serialize(question, selected, correction, issue));
+    }
+
+    private String serialize(String question, Context context, SqlGenerator.Correction correction, BindingIssue issue) {
         var access = context.access();
         var data = new LinkedHashMap<String, Object>();
         data.put("schema", access.columns());
@@ -67,8 +71,6 @@ public class SqlPromptBuilder {
             data.put("refinement", correction.withoutTypes());
             input = json.writeValueAsString(data);
         }
-        if (input.length() > budget)
-            throw ApiException.contextTooLarge();
         return input;
     }
 }

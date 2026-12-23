@@ -2,9 +2,11 @@ package com.nl2query.query_engine.retrieval;
 
 import com.nl2query.query_engine.audit.QueryAuditService;
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.common.JoinIssue;
 import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.SqlValidator;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Access;
+import com.nl2query.query_engine.schema.SchemaCatalogRepository.Scope;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository.Version;
 import com.nl2query.query_engine.schema.SchemaLink;
 
@@ -47,7 +49,17 @@ public class QueryContextRetriever {
      * the generation workflow.
      */
     public record Context(Access access, List<UUID> chunks, List<Candidate> candidates,
-            List<BusinessRules.Rule> rules) {
+            List<BusinessRules.Rule> rules, Set<String> requiredTables, JoinIssue joinIssue) {
+        public Context(Access access, List<UUID> chunks, List<Candidate> candidates,
+                List<BusinessRules.Rule> rules, Set<String> requiredTables) {
+            this(access, chunks, candidates, rules, requiredTables, null);
+        }
+
+
+        public Context(Access access, List<UUID> chunks, List<Candidate> candidates, List<BusinessRules.Rule> rules) {
+            this(access, chunks, candidates, rules, access.columns().keySet());
+        }
+
         // Creates retrieval context without business rules.
         public Context(Access access, List<UUID> chunks, List<Candidate> candidates) {
             this(access, chunks, candidates, List.of());
@@ -72,33 +84,40 @@ public class QueryContextRetriever {
     private record Chunk(String table, UUID id, List<String> aliases, String domain) {}
 
     // Selects a schema scope and retrieves the rules and examples for generation.
-    public Context retrieve(String question, String vector, Access access, boolean includeExamples) {
+    public Context retrieve(String question, String vector, Scope access, boolean includeExamples) {
         String words = " " + question.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]+", " ") + " ";
         var chunks = findChunks(words, vector, access);
         if (chunks.isEmpty()) throw ApiException.unavailable("Schema index (run schema sync)");
         var matches = matchTables(words, chunks);
-        var selected = new HashSet<>(matches);
-        if (selected.isEmpty()) selected.add(chunks.getFirst().table());
-        // Neighbors can supply required fields, but cannot trigger unrelated default rules.
-        var anchors = Set.copyOf(selected);
-        expandNeighbors(selected, access.joins());
-        var scoped = access.restrict(selected);
+        // Only question anchors trigger default business rules. Path and optional tables cannot.
+        var anchors = matches.isEmpty() ? Set.of(chunks.getFirst().table()) : Set.copyOf(matches);
+        var ranked = chunks.stream().map(Chunk::table).toList();
+        var dependencies = rules.dependencies(question, anchors, config.maxRules());
+        var selection = RelationshipPaths.select(access, anchors, dependencies, ranked, config.maxOptionalTables());
+        // Even a minimal prompt must name every required table.
+        if (selection.required().stream().mapToLong(String::length).sum() > config.maxContextChars())
+            throw ApiException.contextTooLarge();
+        var scoped = access.restrict(selection.tables());
+        if (scoped.isEmpty() || !scoped.columns().keySet().containsAll(selection.required()))
+            throw ApiException.unavailable("Schema index (run schema sync)");
         checkConnectedDomains(chunks, matches, scoped);
-        var ids = chunks.stream().filter(c -> selected.contains(c.table())).map(Chunk::id).toList();
+        var ids = chunks.stream().filter(c -> scoped.contains(c.table())).map(Chunk::id).toList();
         var applicable = rules.select(question, anchors, scoped, config.maxRules());
         var candidates = includeExamples ? findExamples(vector, scoped, access.version()) : List.<Candidate>of();
-        return new Context(scoped, ids, candidates, applicable);
+        return new Context(scoped, ids, candidates, applicable, selection.required());
     }
 
     // Loads permitted table chunks ranked by verified aliases and vector similarity.
-    private List<Chunk> findChunks(String words, String vector, Access access) {
+    private List<Chunk> findChunks(String words, String vector, Scope access) {
         var v = access.version();
         return
                 db
                         .query(
                                 """
-                                select t.schema_name||'.'||t.physical_name,e.chunk_id,
-                                       matches.names,coalesce(t.business_domain,t.schema_name)
+                                with ranked as (
+                                select t.schema_name||'.'||t.physical_name as table_name,e.chunk_id,
+                                       matches.names,coalesce(t.business_domain,t.schema_name) as domain,
+                                       row_number() over (order by e.embedding <=> cast(? as vector), e.chunk_id) as position
                                 from schema_embeddings e join schema_catalog t using(table_id)
                                 cross join lateral (
                                     select array_agg(lower(a.alias_name)) as names
@@ -107,7 +126,12 @@ public class QueryContextRetriever {
                                 ) matches
                                 where e.is_active and t.is_queryable and e.schema_version=? and t.schema_version=?
                                   and e.embedding_model_version=? and e.chunk_type='TABLE'
-                                order by (matches.names is not null) desc,e.embedding <=> cast(? as vector) limit ?
+                                  and exists (select from column_catalog c where c.table_id=t.table_id
+                                              and c.is_queryable and not c.is_sensitive)
+                                )
+                                select table_name,chunk_id,names,domain from ranked
+                                where names is not null or position <= ?
+                                order by position
                                 """,
                                 (rs, i) -> {
                                     var names = rs.getArray(3);
@@ -115,28 +139,15 @@ public class QueryContextRetriever {
                                             names == null ? List.of() : List.of((String[]) names.getArray()),
                                             rs.getString(4));
                                 },
+                                vector,
                                 words,
                                 v.schema(),
                                 v.schema(),
                                 v.model(),
-                                vector,
                                 config.topK())
                         .stream()
-                        .filter(c -> access.columns().containsKey(c.table()))
+                        .filter(c -> access.contains(c.table()))
                         .toList();
-    }
-
-    // Expands the selected tables by up to two approved relationship hops.
-    private void expandNeighbors(Set<String> selected, List<SchemaLink> links) {
-        // Keep independent domains separate, but allow explicit foreign keys across schemas.
-        for (int hop = 0; hop < 2; hop++) {
-            var prior = Set.copyOf(selected);
-            for (SchemaLink l : links)
-                if (prior.contains(l.source()) || prior.contains(l.target())) {
-                    selected.add(l.source());
-                    selected.add(l.target());
-                }
-        }
     }
 
     // Requests clarification when the named domains have no approved connection.

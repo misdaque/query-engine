@@ -19,8 +19,10 @@ final class SchemaDdlBuilder {
             if (access.compositeKeys().containsKey(table))
                 fields.add("PRIMARY KEY (" + String.join(", ", access.compositeKeys().get(table)) + ")");
             access.joins().stream().filter(link -> link.source().equals(table))
-                    .map(link -> "FOREIGN KEY (" + link.sourceColumn() + ") REFERENCES "
-                            + link.target() + " (" + link.targetColumn() + ")")
+                    .map(link -> "FOREIGN KEY (" + String.join(", ", link.columns().stream()
+                            .map(p -> p.sourceColumn()).toList()) + ") REFERENCES "
+                            + link.target() + " (" + String.join(", ", link.columns().stream()
+                            .map(p -> p.targetColumn()).toList()) + ")")
                     .sorted().forEach(fields::add);
             ddl.add(fields.toString());
         });

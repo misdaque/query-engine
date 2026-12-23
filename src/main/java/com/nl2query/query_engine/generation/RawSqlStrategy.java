@@ -18,7 +18,7 @@ record RawSqlStrategy(Profile profile, int budget, SqlValidator validator, JsonM
     private static final String RULES = """
             Return one PostgreSQL SELECT only. Use explicit lowercase columns and schema-qualified
             tables from the supplied DDL. Join only on supplied foreign keys using INNER or LEFT JOIN.
-            Use simple comparisons with literal values and AND. No placeholders, comments or Markdown.
+            Match all pairs of one foreign key in ON using AND. Use simple comparisons with literal values and AND. No placeholders, comments or Markdown.
             Use column IS NULL or IS NOT NULL in WHERE for missing or recorded values.
             HAVING can compare two compatible aggregates. To require every item to have a related event,
             LEFT JOIN events and compare distinct event foreign keys with distinct item primary keys.
@@ -38,8 +38,6 @@ record RawSqlStrategy(Profile profile, int budget, SqlValidator validator, JsonM
     public Prompt prompt(String question, Context context,
             SqlGenerator.Correction correction, Set<Reason> feedback, BindingIssue issue) {
         requireRankingMeasure(question);
-        String ddl = SchemaDdlBuilder.build(context.access());
-        String metadata = promptMetadata(context, correction);
         String instructions = retryInstructions(feedback);
         if (issue != null) {
             instructions += "Correct the literal in " + issue.clause() + " (" + issue.issue() + ")."
@@ -48,17 +46,24 @@ record RawSqlStrategy(Profile profile, int budget, SqlValidator validator, JsonM
                     + " Use literal values only, without placeholders.\n";
         }
         var task = validator.generationQuestion(question, context.access());
+        String prefix = profile.textCompletion && feedback.contains(Reason.FORMAT) ? "SELECT" : "";
+        int available = budget - prefix.length();
+        String input = PromptBudget.fit(context, question + (correction == null ? "" : " " + correction.previousSql()),
+                available, selected -> serialize(task, selected, correction, available));
+        return new Prompt(instructions + validator.stageInstructions(question), input, prefix);
+    }
+
+    private String serialize(String task, Context context, SqlGenerator.Correction correction, int available) {
+        String ddl = SchemaDdlBuilder.build(context.access());
+        String metadata = promptMetadata(context, correction);
         String input = profile == Profile.SQLCODER
                 ? "### Task\nGenerate a SQL query to answer [QUESTION]" + task
                         + "[/QUESTION]\n\n### Database Schema\n" + ddl + metadata
                         + "\n\n### Answer\n[SQL]"
                 : ddl + metadata + "\nQuestion: " + task;
-        String prefix = profile.textCompletion && feedback.contains(Reason.FORMAT) ? "SELECT" : "";
-        if (input.length() + prefix.length() > budget && correction != null && !correction.previousParameterTypes().isEmpty())
-            return prompt(question, context, correction.withoutTypes(), feedback, issue);
-        if (input.length() + prefix.length() > budget)
-            throw ApiException.contextTooLarge();
-        return new Prompt(instructions + validator.stageInstructions(question), input, prefix);
+        if (input.length() > available && correction != null && !correction.previousParameterTypes().isEmpty())
+            return serialize(task, context, correction.withoutTypes(), available);
+        return input;
     }
 
     // Requests clarification for ranking questions that omit the measure.

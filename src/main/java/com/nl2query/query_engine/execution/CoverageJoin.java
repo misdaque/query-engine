@@ -44,7 +44,8 @@ final class CoverageJoin {
         var on = (EqualsTo) join.getOnExpressions().iterator().next();
         var endpoints = Set.of(resolved.get(on.getLeftExpression()), resolved.get(on.getRightExpression()));
         return endpoints.contains(parentKey) && access.joins().stream().anyMatch(link ->
-                link.source().equals(child) && endpoints.contains(child + "." + link.sourceColumn())
-                        && parentKey.equals(link.target() + "." + link.targetColumn()));
+                link.columns().size() == 1 && link.source().equals(child)
+                        && endpoints.contains(child + "." + link.columns().getFirst().sourceColumn())
+                        && parentKey.equals(link.target() + "." + link.columns().getFirst().targetColumn()));
     }
 }

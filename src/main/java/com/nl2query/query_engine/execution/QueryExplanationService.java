@@ -79,10 +79,10 @@ public final class QueryExplanationService {
                         + stage.operation().name().toLowerCase(Locale.ROOT) + " where positive.");
             } else {
                 String partition = field(select.getSelectItems().getFirst().getExpression());
-                if (stage.operation() == StagedQuery.Operation.MONTHLY_MAX)
-                    steps.add("Sum the grouped amounts per entity by calendar month and year of " + partition + ".");
-                steps.add("Keep every entity tied for the highest value in each "
-                        + (stage.operation() == StagedQuery.Operation.MONTHLY_MAX ? "calendar month" : partition) + ".");
+                if (stage.monthly())
+                    steps.add("Sum the grouped values per entity by calendar month and year of " + partition + ".");
+                steps.add("Keep every entity tied for the " + (stage.lowest() ? "lowest" : "highest") + " value in each "
+                        + (stage.monthly() ? "calendar month" : partition) + ".");
             }
             return;
         }
@@ -94,11 +94,13 @@ public final class QueryExplanationService {
     // Describes how tables are joined and when unmatched rows survive the join.
     private void describeJoins() {
         for (var join : select.getJoins()) {
-            var on = (BinaryExpression) join.getOnExpressions().iterator().next();
-            var a = field(on.getLeftExpression());
-            var b = field(on.getRightExpression());
-            steps.add("Match " + table(join.getFromItem()) + " records by " + a
-                    + (a.equalsIgnoreCase(b) ? "" : " and " + b)
+            var terms = new StringJoiner(" and ");
+            for (var on : SqlValidator.joinTerms(join)) {
+                var a = field(on.getLeftExpression());
+                var b = field(on.getRightExpression());
+                terms.add(a.equalsIgnoreCase(b) ? a : a + " and " + b);
+            }
+            steps.add("Match " + table(join.getFromItem()) + " records by " + terms
                     + (join.isLeft() ? ", keeping records without a match at this step." : "."));
             approaches.add("RELATED");
             // A later join or condition can remove previously unmatched records.

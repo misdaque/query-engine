@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 
 /** Only the inner SELECT comes from generation. All outer identifiers are local, positional and fixed. */
 record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
-    enum Operation { MONTHLY_MAX, GROUP_MAX, DECREASE, INCREASE }
+    enum Operation { MONTHLY_MAX, MONTHLY_MIN, GROUP_MAX, GROUP_MIN, DECREASE, INCREASE }
 
     private static final Pattern PERIODS = Pattern.compile(
             "(?i)\\bfrom ([a-z]+)(?: (\\d{4}))? to ([a-z]+) (\\d{4})\\b");
@@ -26,11 +26,15 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
 
     static StagedQuery requested(String question) {
         String q = question.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
-        if (q.matches(".*\\b(for each|per)\\b.*\\b(most|highest|largest|greatest)\\b.*")
+        boolean highest = q.matches(".*\\b(for each|per)\\b.*\\b(most|highest|largest|greatest)\\b.*");
+        boolean lowest = q.matches(".*\\b(for each|per)\\b.*\\b(fewest|lowest|smallest)\\b.*");
+        if (highest != lowest
                 && q.matches(".*\\b(include|including|with) ties\\b.*")
-                && !q.matches(".*\\b(not|exclude|top [0-9]+)\\b.*")) {
+                && !q.matches(".*\\b(not|exclude|(?:top|bottom) [0-9]+)\\b.*")) {
             boolean monthly = q.matches(".*\\b(each|per) (calendar )?month\\b.*");
-            return new StagedQuery(monthly ? Operation.MONTHLY_MAX : Operation.GROUP_MAX, null, null);
+            Operation rank = lowest ? Operation.GROUP_MIN : Operation.GROUP_MAX;
+            if (monthly) rank = lowest ? Operation.MONTHLY_MIN : Operation.MONTHLY_MAX;
+            return new StagedQuery(rank, null, null);
         }
         var m = PERIODS.matcher(q);
         if (!m.find() || !q.contains("both months")) return null;
@@ -51,6 +55,8 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
         return null;
     }
 
+    boolean monthly() { return operation == Operation.MONTHLY_MAX || operation == Operation.MONTHLY_MIN; }
+    boolean lowest() { return operation == Operation.GROUP_MIN || operation == Operation.MONTHLY_MIN; }
     boolean comparison() { return operation == Operation.DECREASE || operation == Operation.INCREASE; }
 
     // Keep the outer calculation out of the model's task. Retrieval and validation
@@ -60,14 +66,14 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
             String context = PERIODS.matcher(question.replaceAll("\\s+", " ")).replaceFirst("")
                     .replaceAll("(?i)\\b(fell|dropped|decreased|declined|rose|grew|increased)\\b", "");
             return "Subject: " + context + "\nOnly return one row per base record for ALL dates. "
-                    + "Show exactly the period date, owner ID, owner name and net amount for that record. "
-                    + "Include records without changes. Group by the record primary key as well as the date, owner key, name and base amount. No filters, subqueries or comparisons. Empty parameters.";
+                    + "Show exactly the period date, entity ID, entity name and requested measure for that record. "
+                    + "Group by record primary key, date, entity key and label. For net amounts also group by the base amount and include records without changes. No date filters, subqueries or comparisons.";
         }
         String context = question.replaceAll("(?i)\\b(include|including|with) ties\\b", "")
-                .replaceAll("(?i)\\b(most|highest|largest|greatest)\\b", "");
+                .replaceAll("(?i)\\b(most|highest|largest|greatest|fewest|lowest|smallest)\\b", "");
         return "Subject: " + context + "\nOnly report every group before ranking. "
-                + (operation == Operation.MONTHLY_MAX
-                    ? "Use ALL available dates. Show transaction date, entity ID, entity name and total amount per date and entity."
+                + (monthly()
+                    ? "Show the original date, entity ID, entity name and requested sum or count per date and entity. Preserve requested filters."
                     : partitionHint(question, access) + "Show partition field, entity ID, entity name and aggregate for each entity.")
                 + " Exactly four outputs. No sorting or limit.";
     }
@@ -95,15 +101,18 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
                 Exactly FOUR projections in this order. No WITH, window, ORDER BY, LIMIT, HAVING, date functions or additional outputs.
                 """;
         if (comparison()) return common + """
-                Select the record's month date column, owner primary key, owner display name, then the numeric total per record.
+                Select the original date column, entity primary key, entity display name, then the measure.
+                For stored values use SUM(value) or COUNT(record key) from the measure table joined only to parents.
+                Group by the first three columns and the measure record primary key. Preserve requested non-period filters.
                 For net amounts use SELECT r.period_date, e.id, e.label, r.base_value + COALESCE(SUM(d.signed_amount), 0) AS net_value
                 FROM records r JOIN owners e ON e.id = r.owner_id LEFT JOIN details d ON d.record_id = r.id
                 GROUP BY r.period_date, e.id, e.label, r.id, r.base_value
-                Use supplied schema-qualified tables. Include every record and all signed changes. No WHERE or date parameters, the engine selects both months.
+                Use supplied schema-qualified tables. For net amounts include every record and all signed changes without WHERE. The engine selects both months.
                 """;
-        if (operation == Operation.MONTHLY_MAX) return common + """
-                Select the original transaction date, ranked entity primary key, entity display name, SUM(stored line amount) AS total_value.
-                GROUP BY exactly the first three columns. Filter the requested transaction status in WHERE. Use INNER JOINs.
+        if (monthly()) return common + """
+                Select the original date, ranked entity primary key, entity display name, then SUM(stored value) for totals or COUNT(record key) for counts.
+                GROUP BY exactly the first three columns. Preserve requested row filters in WHERE. Use INNER JOINs.
+                Never substitute a simple sum or count for an average or a distinct count. Reject unsupported measures.
                 """;
         String guidance = common + """
                 Select partition attribute, ranked entity primary key, entity display name, aggregate measure. GROUP BY exactly the first three columns.
@@ -113,7 +122,7 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
                 SELECT e.region, e.id, e.label, COUNT(d.id) FILTER (WHERE d.deadline < :cutoff AND (d.closed_date IS NULL OR d.closed_date > :cutoff)) AS total_count
                 FROM entities e LEFT JOIN details d ON d.entity_id = e.id GROUP BY e.region, e.id, e.label
                 Use fully qualified column names without table aliases.
-                Use the same DATE cutoff for both strict comparisons. No separate WHERE. Use only the key equality in ON.
+                Use the same DATE cutoff for both strict comparisons. No separate WHERE. Use only the complete approved key in ON.
                 """;
         return guidance;
     }
@@ -138,6 +147,40 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
                 && Set.of("int2", "int4", "int8", "numeric").contains(type(base, base.resolved.get(column)));
     }
 
+    // Only additive values can be summed across dates. A distinct key can repeat on another day.
+    private static boolean additive(ValidatedQuery base, Expression measure) {
+        return numericSum(base, measure) || (measure instanceof Function fn && !fn.isDistinct()
+                && fn.getName().equalsIgnoreCase("COUNT") && fn.getParameters().get(0) instanceof Column);
+    }
+
+    // Walk the actual validated equalities. Each parent join preserves the record's grain.
+    // Only the optional signed detail may introduce multiple rows for a record.
+    private static void verifyRecordJoins(ValidatedQuery base, String record, String detail) {
+        var select = base.select;
+        if (select.getJoins() == null) {
+            require(detail == null);
+            return;
+        }
+        // Each validated join adds one new table. In this tree every parent must be
+        // reached exactly once from the record, regardless of SQL join order.
+        var reached = new HashSet<>(Set.of(record));
+        boolean attached = false;
+        for (var join : select.getJoins()) {
+            String joined = ((Table) join.getFromItem()).getFullyQualifiedName();
+            var matches = base.relationships.get(join);
+            require(matches.size() == 1);
+            var edge = matches.getFirst();
+            if (joined.equals(detail)) {
+                require(join.isLeft() && edge.source().equals(detail) && edge.target().equals(record));
+                attached = true;
+            } else {
+                require(!edge.source().equals(detail) && !edge.target().equals(detail));
+                require(reached.add(edge.target()));
+            }
+        }
+        require(detail == null || attached);
+    }
+
     private void verify(ValidatedQuery base) {
         var s = base.select;
         var items = s.getSelectItems();
@@ -154,31 +197,36 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
         }
         require(fields.get(1).equals(key(base, table(fields.get(2)))));
         String source = table(fields.getFirst());
-        if (operation != Operation.GROUP_MAX)
+        if (comparison() || monthly())
             require("date".equals(type(base, fields.getFirst())));
         var measure = items.getLast().getExpression();
         if (comparison()) {
-            String recordKey = key(base, source);
-            require(groups.contains(recordKey) && s.getWhere() == null);
             var grain = new HashSet<>(fields);
-            grain.add(recordKey);
             if (measure instanceof Addition add && add.getLeftExpression() instanceof Column col) {
-                require(table(base.resolved.get(col)).equals(source) && s.getJoins() != null
-                        && s.getJoins().getLast().isLeft());
+                require(s.getWhere() == null && table(base.resolved.get(col)).equals(source));
+                grain.add(key(base, source));
                 grain.add(base.resolved.get(col));
                 require(add.getRightExpression() instanceof Function fn && fn.getName().equalsIgnoreCase("COALESCE")
                         && numericSum(base, fn.getParameters().get(0)));
                 var sum = (Function) ((Function) add.getRightExpression()).getParameters().get(0);
                 String detail = table(base.resolved.get(sum.getParameters().get(0)));
-                require(detail.equals(((Table) s.getJoins().getLast().getFromItem()).getFullyQualifiedName())
-                        && base.tables().size() == 3
-                        && base.access.joins().stream().anyMatch(link -> link.source().equals(detail)
-                            && link.target().equals(source)));
-            } else require(numericSum(base, measure));
-            require(grain.containsAll(groups));
+                verifyRecordJoins(base, source, detail);
+            } else {
+                require(additive(base, measure));
+                // The stage owns both periods. A second date range could truncate either total.
+                require(!base.query().types().containsValue("DATE"));
+                String record = table(base.resolved.get(((Function) measure).getParameters().get(0)));
+                // Existing grouped sums may already be consolidated at the date owner's key.
+                String owner = base.access.primaryKey(source).map(k -> source + "." + k).orElse(null);
+                if (owner != null && groups.contains(owner) && numericSum(base, measure)
+                        && s.getWhere() == null && !fields.contains(owner)) grain.add(owner);
+                else grain.add(key(base, record));
+                verifyRecordJoins(base, record, null);
+            }
+            require(grain.equals(groups));
         } else {
             require(groups.size() == 3);
-            if (operation == Operation.MONTHLY_MAX) require(numericSum(base, measure));
+            if (monthly()) require(additive(base, measure));
             else require(measure instanceof AnalyticExpression || measure instanceof Function);
         }
     }
@@ -210,17 +258,17 @@ record StagedQuery(Operation operation, LocalDate earlier, LocalDate later) {
                     FROM stage_totals WHERE %s > 0 ORDER BY entity_label, entity_key""".formatted(
                     MONTH, MONTH, delta, operation.name().toLowerCase(Locale.ROOT), delta);
         }
-        String totals = operation == Operation.MONTHLY_MAX
+        String totals = monthly()
                 ? "SELECT " + MONTH + " AS bucket, entity_key, entity_label, SUM(measure) AS measure "
                     + "FROM stage_input WHERE bucket IS NOT NULL GROUP BY " + MONTH + ", entity_key, entity_label"
                 : "SELECT bucket, entity_key, entity_label, measure FROM stage_input";
         return totals + """
                 ), stage_ranked AS (
                 SELECT bucket, entity_key, entity_label, measure,
-                DENSE_RANK() OVER (PARTITION BY bucket ORDER BY measure DESC NULLS LAST) AS place
+                DENSE_RANK() OVER (PARTITION BY bucket ORDER BY measure %s NULLS LAST) AS place
                 FROM stage_totals)
                 SELECT bucket, entity_label, measure, entity_key FROM stage_ranked
-                WHERE place = 1 ORDER BY bucket, entity_label, entity_key""";
+                WHERE place = 1 ORDER BY bucket, entity_label, entity_key""".formatted(lowest() ? "ASC" : "DESC");
     }
 
     record Stored(StagedQuery plan, ParameterizedQuery input) {}
