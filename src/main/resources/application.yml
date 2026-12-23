@@ -21,6 +21,8 @@ springdoc:
     path: /swagger-ui.html
     validator-url: ""
 nl2sql:
+  confidence:
+    mode: "DISPLAY"
   vocabulary: classpath:demo-vocabulary.properties
   knowledge-db:
     url: ${NL2SQL_KNOWLEDGE_URL:jdbc:postgresql://localhost:5432/nl2ql}

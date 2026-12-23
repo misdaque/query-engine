@@ -1,6 +1,16 @@
 # Measure confidence in generated SQL
 
-**Status — proposed for a future release.** This plan covers implementation, evaluation and rollout. The local model has yet to be tested for usable token probabilities. All settings, response fields and numerical examples below are proposals.
+**Implementation status.** The first internal observation phase supports the local OpenAI-compatible chat endpoint at port 11434, model `qwen2.5-coder:14b`, structured JSON and temperature 0. The bundled local configuration selects `DISPLAY`. New guest and session results show SQL generation confidence beside token usage. Expand the score to inspect parameter scores and byte coverage. Select `OBSERVE` for internal audit only, or `OFF` to disable measurement, then restart. Recheck the server and model after upgrades. The correctness benchmark is future work.
+
+On Ollama 0.40.21 the Java provider scored the salary example in one call. Its SQL score was 0.97897 across 17 tokens (76 of 76 bytes), and the bound value 150000 scored 0.99642 across six tokens (six of six bytes). These measure token likelihood. The experiment used the application prompt with a synthetic employee schema.
+
+After a successful execution, OBSERVE writes an internal aggregate to `query_history.query_signature.generationConfidence`. This separate JSON field keeps public diagnostics and history compatible. The aggregate includes SQL statistics, the count of complete bindings, and the lowest score among complete bindings. Binding names, individual binding reports, and token payloads are excluded from the aggregate. Cache hits carry the status `NOT_APPLICABLE`.
+
+### Changing the field scoring formula
+
+The default strategy is `TOKEN_GEOMETRIC_MEAN_V1`. To add a formula, implement `ConfidenceScoringStrategy` and register it as a Spring component with a unique versioned name. Its `score` method receives one field’s validated token log probabilities in generation order and returns a number from 0 to 1. Set `nl2sql.confidence.strategy` to the component name and restart. An unknown name fails at startup. Observations record the selected method so that scores from different formulas can be identified in history.
+
+For example, a weakest-token strategy would return `Math.exp(Collections.min(logProbabilities))`. For token probabilities of 0.81 and 1.00, that formula returns 0.81 and the default returns 0.90. The shared scorer handles token alignment, field coverage and diagnostic statistics for both. A future method using execution results or user feedback would also need a source for those inputs.
 
 **Goal.** Measure how certain the generator was about its SQL and individual parameter values. Determine experimentally whether those measurements help identify incorrect answers. A model can confidently omit a required filter, choose the wrong aggregation or bind the wrong date. A score of 0.95 does **not** mean a 95% chance of a correct result.
 

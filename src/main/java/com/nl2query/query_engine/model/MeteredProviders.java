@@ -17,9 +17,16 @@ final class MeteredProviders {
     }
 
     // Wraps a generation client to record usage for each call.
-    static SqlGenerationProvider generation(Generation config, GenerationClient client) {
-        return (instructions, input, recorder) ->
-                invoke(config, recorder, () -> client.generate(instructions, input));
+    static SqlGenerationProvider generation(Generation config, GenerationClient client, boolean observe) {
+        return new SqlGenerationProvider() {
+            public String generate(String instructions, String input, TokenUsageRecorder recorder) {
+                return invoke(config, recorder, () -> client.generate(instructions, input));
+            }
+            public GenerationOutput generateOutput(String instructions, String input, TokenUsageRecorder recorder) {
+                if (!observe) return SqlGenerationProvider.super.generateOutput(instructions, input, recorder);
+                return invoke(config, recorder, () -> client.observe(instructions, input));
+            }
+        };
     }
 
     // Records provider usage before decoding the response.

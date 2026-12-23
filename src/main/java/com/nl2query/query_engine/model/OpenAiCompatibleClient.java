@@ -3,6 +3,7 @@ package com.nl2query.query_engine.model;
 import static com.nl2query.query_engine.model.ModelProtocol.*;
 
 import com.nl2query.query_engine.common.ApiException;
+import com.nl2query.query_engine.confidence.StructuredConfidenceScorer;
 import com.nl2query.query_engine.config.QueryEngineProperties.*;
 import com.nl2query.query_engine.usage.TokenUsage;
 
@@ -46,7 +47,7 @@ final class OpenAiCompatibleClient {
     }
 
     // Requests a chat or completion response with usage metadata.
-    ModelResponse<String> generate(Generation config, String instructions, String input) {
+    ModelResponse<GenerationOutput> generate(Generation config, String instructions, String input, StructuredConfidenceScorer scorer) {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", config.model());
         if (!config.profile().stopSequences().isEmpty())
@@ -62,11 +63,18 @@ final class OpenAiCompatibleClient {
             body.put("max_completion_tokens", config.maxTokens());
         }
         if (config.temperature() != null) body.put("temperature", config.temperature());
+        if (scorer != null) body.put("logprobs", true);
         var response = http.post(completion ? "/completions" : "/chat/completions", body);
         var usage = response.path("usage");
         var tokens = TokenUsage.reported(count(usage, "prompt_tokens"), count(usage, "completion_tokens"),
                 count(usage, "total_tokens"));
-        return new ModelResponse<>(tokens, () -> content(response.path("choices").path(0), completion));
+        var choice = response.path("choices").path(0);
+        return new ModelResponse<>(tokens, () -> {
+            String text = content(choice, completion);
+            var confidence = scorer != null ? scorer.score(text,
+                    choice.path("logprobs").path("content"), config.maxTokens()) : null;
+            return new GenerationOutput(text, confidence);
+        });
     }
 
     // Extracts generated text from the selected response format.

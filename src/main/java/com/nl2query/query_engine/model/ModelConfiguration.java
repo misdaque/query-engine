@@ -30,15 +30,19 @@ public class ModelConfiguration {
     // Creates the provider used for SQL generation.
     @Bean
     public SqlGenerationProvider sqlGenerationProvider(QueryEngineProperties settings) {
-        return textProvider(settings.generation());
+        return textProvider(settings.generation(), settings.confidence().observes(settings.generation()));
     }
 
     // Creates a metered generation provider for the supplied settings.
     public SqlGenerationProvider textProvider(Generation config) {
+        return textProvider(config, false);
+    }
+
+    private SqlGenerationProvider textProvider(Generation config, boolean observe) {
         var factory = providers.generation(config);
         if (!factory.configured(config))
             return (instructions, input, usage) -> { throw ApiException.unavailable("Model configuration"); };
-        return MeteredProviders.generation(config, factory.create(config));
+        return MeteredProviders.generation(config, factory.create(config), observe);
     }
 
     // Creates the provider used for the separate explanation model.
