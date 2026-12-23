@@ -200,7 +200,7 @@ function heading(title, subtitle, usage, confidence) {
 
 function confidenceView(report) {
   const details = el('details', null, 'confidence');
-  const format = score => Number.isFinite(score) ? score.toFixed(3) : 'Unavailable';
+  const format = score => Number.isFinite(score) ? (score * 100).toFixed(1) + '%' : 'Unavailable';
   const cached = report.status === 'NOT_APPLICABLE';
   const partial = report.status === 'PARTIAL';
   const label = cached ? 'Cached SQL' : format(report.sql?.score);
@@ -213,7 +213,7 @@ function confidenceView(report) {
     details.append(el('p', 'A generation score could not be measured for this query.'));
     return details;
   }
-  details.append(el('p', 'Scores range from 0 to 1 and describe how likely the generated tokens were. Even a high score can accompany incorrect SQL.'));
+  details.append(el('p', 'Scores range from 0% to 100% and describe how likely the generated tokens were. Even a high score can accompany incorrect SQL.'));
   const row = (label, field) => [label, format(field?.score), field?.tokenCount ?? '—',
     field ? field.scoredBytes + ' / ' + field.totalBytes : '—'];
   const rows = [row('SQL', report.sql)];
