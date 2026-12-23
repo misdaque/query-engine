@@ -84,7 +84,7 @@ class RawSqlStrategyTest {
 
     @Test
     void emptyCompletionGetsAPrefixAndStillRequiresAValidRead() {
-        var provider = mock(SqlGenerationProvider.class);
+        var provider = mock(SqlGenerationProvider.class, CALLS_REAL_METHODS);
         var gen = new LlmSqlGenerator(strategy, provider);
         when(provider.generate(anyString(), endsWith("[SQL]"), any())).thenReturn("");
         when(provider.generate(anyString(), endsWith("[SQL]SELECT"), any())).thenReturn(
@@ -104,7 +104,7 @@ class RawSqlStrategyTest {
     @ParameterizedTest
     @ValueSource(strings = {"REJECTED", "CLARIFICATION_REQUIRED"})
     void explicitStatusStopsEvenAPrefilledRetry(String status) {
-        var provider = mock(SqlGenerationProvider.class);
+        var provider = mock(SqlGenerationProvider.class, CALLS_REAL_METHODS);
         when(provider.generate(anyString(), endsWith("[SQL]SELECT"), any())).thenReturn(status);
         var gen = new LlmSqlGenerator(strategy, provider);
         assertThatThrownBy(() -> gen.generate("Count students", context, null,
@@ -115,7 +115,7 @@ class RawSqlStrategyTest {
 
     @Test
     void rawRejectionKeepsItsCategoryDuringPrefilledRetries() {
-        var provider = mock(SqlGenerationProvider.class);
+        var provider = mock(SqlGenerationProvider.class, CALLS_REAL_METHODS);
         when(provider.generate(anyString(), endsWith("[SQL]SELECT"), any()))
                 .thenReturn("REJECTED UNSUPPORTED_CALCULATION");
         assertThatThrownBy(() -> new LlmSqlGenerator(strategy, provider)
@@ -146,7 +146,7 @@ class RawSqlStrategyTest {
 
     @Test
     void asksForMissingRankingMetricBeforeCallingTheProvider() {
-        var provider = mock(SqlGenerationProvider.class);
+        var provider = mock(SqlGenerationProvider.class, CALLS_REAL_METHODS);
         assertThatThrownBy(() -> new LlmSqlGenerator(strategy, provider)
                 .generate("Show me the top five students", context, null, Set.of()))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code).isEqualTo("CLARIFICATION_REQUIRED"));

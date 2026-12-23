@@ -38,6 +38,11 @@ public class ModelProviderRegistry {
     public interface GenerationClient {
         // Requests model output from system instructions and user input.
         ModelResponse<String> generate(String instructions, String input);
+
+        default ModelResponse<GenerationOutput> observe(String instructions, String input) {
+            var response = generate(instructions, input);
+            return new ModelResponse<>(response.usage(), () -> new GenerationOutput(response.decode().get(), null));
+        }
     }
 
     private final Map<String, EmbeddingFactory> embeddings;

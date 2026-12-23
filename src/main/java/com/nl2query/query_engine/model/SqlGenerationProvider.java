@@ -10,6 +10,10 @@ public interface SqlGenerationProvider {
     // Requests generated text and records any measured usage.
     String generate(String instructions, String input, TokenUsageRecorder usage);
 
+    default GenerationOutput generateOutput(String instructions, String input, TokenUsageRecorder usage) {
+        return new GenerationOutput(generate(instructions, input, usage), null);
+    }
+
     // Requests generated text without recording usage.
     default String generate(String instructions, String input) {
         return generate(instructions, input, TokenUsageRecorder.NONE);

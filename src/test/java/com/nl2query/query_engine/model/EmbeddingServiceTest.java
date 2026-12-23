@@ -28,7 +28,7 @@ class EmbeddingServiceTest {
                     null,
                     null,
                     null,
-                    null);
+                    null, new QueryEngineProperties.Confidence(QueryEngineProperties.ConfidenceMode.OFF));
 
     @Test
     void rejectsInvalid() {
@@ -57,7 +57,7 @@ class EmbeddingServiceTest {
 
     @Test
     void registryRejectsDuplicateFactoriesAndUnsupportedCapabilities() {
-        var factory = new OpenAiCompatibleFactory(new tools.jackson.databind.json.JsonMapper());
+        var factory = TestProviders.openAi(new tools.jackson.databind.json.JsonMapper());
         assertThatIllegalStateException().isThrownBy(
                 () -> new ModelProviderRegistry(List.of(factory, factory), List.of()))
                 .withMessageContaining("OPENAI_COMPATIBLE");

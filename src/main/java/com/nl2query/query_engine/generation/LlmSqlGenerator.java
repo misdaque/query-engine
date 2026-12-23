@@ -38,8 +38,11 @@ public class LlmSqlGenerator implements SqlGenerator {
             String position = join.position() == 0 ? "" : " at JOIN " + join.position();
             instructions += "\nRelationship error" + position + " (" + join.kind() + "). " + join.kind().guidance;
         }
-        String response = provider.generate(instructions, prompt.input() + prompt.prefix(), usage);
+        var output = provider.generateOutput(instructions, prompt.input() + prompt.prefix(), usage);
+        String response = output.content();
         if (response == null || response.isBlank()) throw SqlCandidateException.emptyResponse();
-        return strategy.parse(prompt.complete(response), context);
+        var candidate = strategy.parse(prompt.complete(response), context);
+        return new Candidate(candidate.query(), candidate.rationale(), candidate.generatedSql(),
+                candidate.plan(), output.confidence());
     }
 }
