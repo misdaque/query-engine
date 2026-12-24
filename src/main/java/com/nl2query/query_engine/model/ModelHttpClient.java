@@ -68,7 +68,10 @@ final class ModelHttpClient {
 
     // Only expose known error categories. Upstream messages can contain request details.
     private ApiException limitError(String path, HttpResponse<String> response) {
-        String operation = path.endsWith("/embeddings") || path.endsWith("/embed") ? "Embedding" : "SQL generation";
+        String operation = switch (path) {
+            case "/decisions" -> "Intent classification";
+            default -> path.endsWith("/embeddings") || path.endsWith("/embed") ? "Embedding" : "SQL generation";
+        };
         String prefix = operation + " provider (HTTP 429). ";
         String code = "";
         String type = "";

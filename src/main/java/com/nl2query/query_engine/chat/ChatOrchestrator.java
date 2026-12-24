@@ -143,7 +143,7 @@ public class ChatOrchestrator {
         try {
             if (useSession) appendQuestion(user, session, id, text);
             trace.stage = "INTENT";
-            guard.check(request.text());
+            guard.check(request.text(), trace.usage.recorder(Operation.INTENT));
             trace.stage = "RETRIEVAL";
             response = executeQuestion(parent, version, request, start, readSemanticCache, trace);
         } catch (RuntimeException failure) {

@@ -242,6 +242,7 @@ function usageView(usage) {
 // Builds token counts for each provider call, including cached or skipped operations.
 function usageRows(usage, format) {
   const labels = {
+    INTENT: 'Intent classification',
     QUESTION_EMBEDDING: 'Question embedding',
     SQL_GENERATION: 'SQL generation',
     QUERY_EXPLANATION: 'Explanation'
@@ -469,6 +470,11 @@ function startTurn(chat, turn) {
 // Records a failed turn and resets expired sessions for the next submission.
 function handleTurnError(chat, turn, error) {
   turn.error = error;
+  if (error.code === 'REJECTED' && error.diagnostics?.failureStage === 'INTENT') {
+    setParent(chat, null);
+    chat.replyTarget = null;
+    turn.parent = null; // Editing a rejected refinement must also start fresh.
+  }
   turn.clarify = error.code === 'CLARIFICATION_REQUIRED' && !chat.guest;
   if (turn.clarify) setParent(chat, turn);
   if (error.code === 'NOT_FOUND' && !chat.guest) {

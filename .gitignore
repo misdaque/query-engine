@@ -32,4 +32,9 @@ build/
 ### VS Code ###
 .vscode/
 
-/docs/
+/docs/*
+!/docs/plans/
+/docs/plans/*
+!/docs/plans/intent-cache/
+/docs/plans/intent-cache/*
+!/docs/plans/intent-cache/README.md

@@ -189,6 +189,27 @@ For a model that does not support custom temperature, set `NL2SQL_LLM_TEMPERATUR
 
 The provider receives approved schema metadata, questions, parameterized example SQL and explicit refinement context. The server returns business rows directly to the caller. History and Redis contain no result rows. Schema sync and generation use real provider requests and may incur charges.
 
+### Intent screening
+
+The default `nl2sql.intent.provider=REGEX` keeps the original local keyword checks and needs no credentials. It can miss paraphrases and greetings. To try the three-way classifier, supply `OPENROUTER_API_KEY` through your environment or secret manager and start with:
+
+```sh
+./mvnw spring-boot:run -Dspring-boot.run.arguments=--nl2sql.intent.provider=OPENROUTER
+```
+
+The remote mode requires a key at startup. The defaults under `nl2sql.intent` are `model=perplexity/pplx-decider-v1.3:free`, `url=https://openrouter.ai/api/v1` (base URL), `timeout=1500ms` and `min-read-probability=0.95` (above 0.5 through 1). The threshold is provisional. Evaluate with representative labeled questions before deployment.
+
+Both modes keep the local raw SQL and protected-information patterns. They are preliminary checks and can miss sensitive text. **Remote mode sends the question, including the previous question for a refinement, to OpenRouter and its serving provider.** Use only approved inputs. The engine attaches no catalog, executed SQL or results. Each locally eligible guest, session or refinement request makes one [Decisions API](https://openrouter.ai/docs/guides/features/decisions) call, even on an exact SQL hit. Repeated questions are classified again. The SQL cache switch has no effect on intent. See the [future cache plan](docs/plans/intent-cache/README.md).
+
+| Decision | User experience |
+|---|---|
+| READ at or above the threshold | Continue to normal query processing and show the result or downstream error. |
+| MODIFY, including mixed read and write | Explain that the application only reads data. |
+| OTHER, including greetings | Suggest a count, list or comparison. |
+| READ below threshold | Explain that read-only intent could not be confirmed. |
+
+Intent rejections return HTTP 422 `REJECTED` at stage `INTENT` with zero SQL generation attempts. Chat starts a fresh question, including when editing a rejected refinement. Prior successful results stay available. Downstream clarification works as before. Provider errors, refusals, missing or invalid choice distributions and timeouts stop processing with HTTP 503. There is no automatic retry or paid fallback. Check [free-tier limits](https://openrouter.ai/docs/api/reference/limits) before testing. Set the provider back to `REGEX` to disable remote screening.
+
 ### Independent model settings
 
 Configure `nl2sql.embedding`, `nl2sql.generation` and, for a separate explanation model, `nl2sql.explanation.generator` independently. Each has a provider, URL, key, model and timeout. Use `OPENAI_COMPATIBLE` with an API base such as `http://localhost:11434/v1` or `OLLAMA` with the server root `http://localhost:11434`. Native Ollama accepts an empty key. Supply credentials through the environment. The old `nl2sql.provider.*` settings remain fallbacks for embedding and generation. Replace shared settings with per-role settings before splitting hosts.
@@ -314,11 +335,12 @@ Usage is stored in the existing `query_signature` JSON. No migration or extra in
 | Semantic SQL hit with a reused vector | `HIT` | No embedding or SQL generation |
 | SQL generation, including bypassed reads | `MISS` or `HIT` | Embedding on a vector miss and every SQL attempt |
 
+Remote screening adds an `INTENT` call before the paths above, including on rejected requests that reached the classifier.
 The vector cache works independently of SQL cache reads. `SEPARATE_MODEL` adds an explanation call after
 successful execution on any path. An inline explanation is part of the generation output. Schema sync
 and feedback indexing run outside the question's usage record.
 
-Use `totalInputTokens`, `totalOutputTokens` and `totalTokens` for the request totals. The `embedding`,
+Use `totalInputTokens`, `totalOutputTokens` and `totalTokens` for the request totals. The `intent`, `embedding`,
 `generation` and `explanation` objects give stage totals and invocation counts in `attempts`. The ordered
 `calls` list includes the operation, configured provider and model, and usage for each invocation.
 Rejected, malformed or truncated outputs count when the provider returned usage.

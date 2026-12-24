@@ -21,6 +21,14 @@ springdoc:
     path: /swagger-ui.html
     validator-url: ""
 nl2sql:
+  intent:
+#    provider: REGEX
+    provider: OPENROUTER
+    url: https://openrouter.ai/api/v1
+    key: ${OPENROUTER_API_KEY:}
+    model: perplexity/pplx-decider-v1.3:free
+    timeout: 1500ms
+    min-read-probability: 0.80
   confidence:
     mode: "DISPLAY"
   vocabulary: classpath:demo-vocabulary.properties

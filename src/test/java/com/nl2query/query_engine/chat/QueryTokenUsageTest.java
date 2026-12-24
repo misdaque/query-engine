@@ -15,7 +15,7 @@ import com.nl2query.query_engine.model.*;
 import com.nl2query.query_engine.model.ModelProviderRegistry.*;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
-import com.nl2query.query_engine.security.IntentGuard;
+import com.nl2query.query_engine.security.RegexIntentGuard;
 import com.nl2query.query_engine.usage.*;
 import com.nl2query.query_engine.usage.TokenUsageSummary.*;
 
@@ -81,7 +81,7 @@ class QueryTokenUsageTest {
         when(prompts.input(eq(QUESTION), any(), isNull())).thenReturn(QUESTION);
         var executor = mock(QueryExecutor.class);
         when(executor.execute(any())).thenReturn(new QueryExecutor.Result(List.of("student_name"), List.of(), false));
-        chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
+        chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new RegexIntentGuard(),
                 new EmbeddingService(config, providers.embeddingProvider(config)), cache, retrieval,
                 new LlmSqlGenerator(new StructuredSqlStrategy(prompts, new SqlValidator()), providers.sqlGenerationProvider(config)),
                 new SqlValidator(), executor, explanation, config);

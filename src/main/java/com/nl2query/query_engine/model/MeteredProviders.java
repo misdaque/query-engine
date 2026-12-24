@@ -30,7 +30,7 @@ final class MeteredProviders {
     }
 
     // Records provider usage before decoding the response.
-    private static <T> T invoke(Endpoint endpoint, TokenUsageRecorder recorder, Supplier<ModelResponse<T>> call) {
+    static <T> T invoke(Endpoint endpoint, TokenUsageRecorder recorder, Supplier<ModelResponse<T>> call) {
         ModelResponse<T> response;
         try {
             response = call.get();
