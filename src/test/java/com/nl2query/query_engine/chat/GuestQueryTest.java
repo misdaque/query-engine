@@ -11,9 +11,12 @@ import com.nl2query.query_engine.config.QueryEngineProperties;
 import com.nl2query.query_engine.execution.*;
 import com.nl2query.query_engine.generation.SqlGenerator;
 import com.nl2query.query_engine.model.EmbeddingService;
+import com.nl2query.query_engine.model.IntentClassifier;
+import com.nl2query.query_engine.security.DecisionIntentGuard;
+import com.nl2query.query_engine.usage.TokenUsage;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
-import com.nl2query.query_engine.security.IntentGuard;
+import com.nl2query.query_engine.security.RegexIntentGuard;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -26,6 +29,37 @@ import java.util.*;
  * regular endpoint.
  */
 class GuestQueryTest {
+    /** Verifies that an off-topic guest request records intent usage and stops before SQL reuse or generation. */
+    @Test
+    void unrelatedQuestionStopsBeforeTemplateLookupAndRecordsIntentUsage() throws Exception {
+        var history = mock(QueryAuditService.class);
+        var catalog = mock(SchemaCatalogRepository.class);
+        var cache = mock(SqlTemplateCache.class);
+        var embeddings = mock(EmbeddingService.class);
+        var generator = mock(SqlGenerator.class);
+        var executor = mock(QueryExecutor.class);
+        var guard = new DecisionIntentGuard((input, usage) -> {
+            usage.record("OPENROUTER", "mock", TokenUsage.reported(18L, 2L, null));
+            return new IntentClassifier.Decision(IntentClassifier.Intent.OTHER, .99);
+        }, .95);
+        var sessions = mock(RedisSessionStore.class);
+        var chat = new ChatOrchestrator(sessions, history, catalog, guard, embeddings, cache,
+                mock(QueryContextRetriever.class), generator, new SqlValidator(), executor,
+                (question, query, inline, usage) -> inline, mock(QueryEngineProperties.class));
+        var mvc = MockMvcBuilders.standaloneSetup(new ChatController(chat, sessions, history))
+                .setControllerAdvice(new ApiExceptionHandler()).build();
+        mvc.perform(post("/api/v1/chat/query/guest").contentType("application/json")
+                        .content("{\"question\":\"Hi, how are you?\"}"))
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.code").value("REJECTED"))
+                .andExpect(jsonPath("$.message").value(
+                        "I can help you explore your data. Try a new question asking for a count, list or comparison."))
+                .andExpect(jsonPath("$.diagnostics.failureStage").value("INTENT"))
+                .andExpect(jsonPath("$.diagnostics.generationAttempts").value(0))
+                .andExpect(jsonPath("$.diagnostics.tokenUsage.intent.totalTokens").value(20));
+        verifyNoInteractions(cache, embeddings, generator, executor);
+    }
+
     @Test
     void guestRequestsValidateAndExecuteWithoutRedis() throws Exception {
         var sessions = mock(RedisSessionStore.class);
@@ -42,7 +76,7 @@ class GuestQueryTest {
                         sessions,
                         history,
                         catalog,
-                        new IntentGuard(),
+                        new RegexIntentGuard(),
                         embeddings,
                         cache,
                         mock(QueryContextRetriever.class),

@@ -5,10 +5,10 @@ import java.util.function.Function;
 
 /** Only counts and configured model identifiers are retained. Calls are in invocation order. */
 public record TokenUsageSummary(
-        EmbeddingCache embeddingCache, Stage embedding, Stage generation, Stage explanation,
+        EmbeddingCache embeddingCache, Stage intent, Stage embedding, Stage generation, Stage explanation,
         Long totalInputTokens, Long totalOutputTokens, Long totalTokens,
         Measurement measurement, List<Call> calls) {
-    public enum Operation { QUESTION_EMBEDDING, SQL_GENERATION, QUERY_EXPLANATION }
+    public enum Operation { INTENT, QUESTION_EMBEDDING, SQL_GENERATION, QUERY_EXPLANATION }
     public enum EmbeddingCache { SKIPPED, HIT, MISS }
     public enum Measurement { NO_CALLS, PROVIDER_REPORTED, PARTIAL, UNAVAILABLE }
     public record Call(Operation operation, String provider, String model, TokenUsage usage) {}
@@ -22,7 +22,7 @@ public record TokenUsageSummary(
                 : all.totalTokens() != null ? Measurement.PROVIDER_REPORTED
                 : calls.stream().allMatch(c -> c.usage().equals(TokenUsage.UNKNOWN))
                     ? Measurement.UNAVAILABLE : Measurement.PARTIAL;
-        return new TokenUsageSummary(cache, stage(calls, Operation.QUESTION_EMBEDDING),
+        return new TokenUsageSummary(cache, stage(calls, Operation.INTENT), stage(calls, Operation.QUESTION_EMBEDDING),
                 stage(calls, Operation.SQL_GENERATION), stage(calls, Operation.QUERY_EXPLANATION),
                 all.inputTokens(), all.outputTokens(), all.totalTokens(), measurement, calls);
     }

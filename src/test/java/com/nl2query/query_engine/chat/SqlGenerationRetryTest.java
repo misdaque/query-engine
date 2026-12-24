@@ -17,7 +17,7 @@ import com.nl2query.query_engine.generation.*;
 import com.nl2query.query_engine.model.*;
 import com.nl2query.query_engine.retrieval.QueryContextRetriever;
 import com.nl2query.query_engine.schema.SchemaCatalogRepository;
-import com.nl2query.query_engine.security.IntentGuard;
+import com.nl2query.query_engine.security.RegexIntentGuard;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,7 +73,7 @@ class SqlGenerationRetryTest {
         when(prompts.instructions()).thenReturn("rules");
         when(prompts.input(eq(QUESTION), any(), isNull())).thenReturn(QUESTION);
         when(rationales.rationale(anyString(), any(), any(), any())).thenAnswer(call -> call.getArgument(2));
-        chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
+        chat = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new RegexIntentGuard(),
                 embeddings, cache, retrieval, new LlmSqlGenerator(new StructuredSqlStrategy(prompts, new SqlValidator()), provider),
                 new SqlValidator(), executor, rationales, settings);
     }
@@ -107,7 +107,7 @@ class SqlGenerationRetryTest {
         var json = new tools.jackson.databind.json.JsonMapper();
         var validator = new SqlValidator();
         var model = new LlmSqlGenerator(new StructuredSqlStrategy(new SqlPromptBuilder(json, settings), validator), provider);
-        var service = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new IntentGuard(),
+        var service = new ChatOrchestrator(mock(RedisSessionStore.class), history, catalog, new RegexIntentGuard(),
                 embeddings, cache, retrieval, model, validator, executor, rationales, settings);
         String response = """
                 {"status":"SUCCESS","sql":"%s","clarification":null,"parameters":[
