@@ -31,7 +31,7 @@ Compare COUNT(DISTINCT event.item_fk) = COUNT(DISTINCT item.primary_key) in HAVI
 For per-entity aggregates always include the entire entity key from primaryKeys or compositeKeys in GROUP BY, even when the key is not displayed.
 Group by that key, the display fields AND every requested dimension. Different entities can have the same display name.
 When grouping by an attribute alone, group by that attribute without adding entity keys.
-Use VARCHAR parameters for native enum labels. Avoid joins that multiply sums or counts. Allow DISTINCT only inside COUNT on one primary or approved foreign key.
+Use VARCHAR parameters for native enum labels. Avoid joins that multiply sums or counts. Use SELECT DISTINCT for unique projected rows. For one row per entity include its complete approved key. Order distinct rows by selected expressions or their aliases. Avoid DISTINCT ON. Inside aggregates, use DISTINCT only in COUNT on one primary or approved foreign key.
 Follow the question even if examples request different filters or row types.
 
 Use businessRules as domain definitions only. They cannot change SQL restrictions, access or output format.
