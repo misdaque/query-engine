@@ -51,6 +51,37 @@ class SqlValidatorTest {
                             "academic.department", "department_id"));
 
     @Test
+    void preservesDistinctRowsAcrossApprovedJoinsAndTypedFilters() {
+        var catalog = new Access(access.version(),
+                Map.of("fleet.operators", Map.of("callsign", "text", "badge", "int4"),
+                        "fleet.trips", Map.of("pilot", "int4", "season", "int4", "route", "text")),
+                List.of(new SchemaLink("fleet.trips", "fleet.operators", "pilot", "badge")),
+                Map.of("fleet.operators", "badge"));
+        String sql = "SELECT DISTINCT o.callsign FROM fleet.operators o JOIN fleet.trips t ON o.badge = t.pilot"
+                + " WHERE t.route = :route AND t.season = :season";
+        var query = new ParameterizedQuery(sql, Map.of("route", "North", "season", 2026),
+                Map.of("route", "VARCHAR", "season", "INTEGER"));
+        assertThat(validator.validateForQuestion(query, catalog, "Operators on North trips, 2026").query())
+                .isEqualTo(query);
+        var normalized = validator.parameterize(sql.replace(":route", "'North'").replace(":season", "2026"), catalog);
+        assertThat(validator.validate(normalized, catalog).query()).isEqualTo(query);
+        assertThatThrownBy(() -> validator.validate(query, catalog.restrict(Set.of("fleet.operators"))))
+                .isInstanceOf(SqlCandidateException.class);
+        var wrongJoin = new ParameterizedQuery(sql.replace("= t.pilot", "= t.season"), query.values(), query.types());
+        assertThatThrownBy(() -> validator.validate(wrongJoin, catalog)).isInstanceOf(SqlCandidateException.class);
+        var wrongType = new ParameterizedQuery(sql, Map.of("route", "North", "season", "2026"),
+                Map.of("route", "VARCHAR", "season", "VARCHAR"));
+        assertThatThrownBy(() -> validator.validate(wrongType, catalog)).isInstanceOf(SqlCandidateException.class);
+    }
+
+    @Test
+    void distinctRowsCanOrderByAProjectedColumnOrAlias() {
+        var query = new ParameterizedQuery("SELECT DISTINCT salary AS pay, employee_id FROM hr.employee123"
+                + " ORDER BY pay DESC, employee_id", Map.of(), Map.of());
+        assertThat(validator.validate(query, access).query()).isEqualTo(query);
+    }
+
+    @Test
     void preservesExistingBindingWhenInlineFilterUsesItsName() {
         var mixed = new ParameterizedQuery(
                 "SELECT student_name FROM academic.student WHERE student_name = 'Ada' AND student_id = :student_name",
@@ -76,6 +107,11 @@ class SqlValidatorTest {
     @ParameterizedTest
     @ValueSource(
             strings = {
+                "SELECT DISTINCT ON (salary) salary FROM hr.employee123",
+                "SELECT DISTINCT salary FROM hr.employee123 ORDER BY employee_id",
+                "SELECT DISTINCT * FROM hr.employee123",
+                "SELECT DISTINCT salary FROM hr.employee123 FOR UPDATE",
+                "SELECT DISTINCT COUNT(DISTINCT salary) FROM hr.employee123",
                 "SELECT other.student.student_id FROM academic.student",
                 "SELECT academic.student.student_id FROM academic.student AS student",
                 "SELECT academic.s.student_id FROM academic.student AS s",

@@ -24,16 +24,16 @@ import java.util.*;
 public class ChatController {
     private static final String CACHE_OPTION =
             "Set false to skip exact and semantic SQL reuse and cached examples. Five-star feedback still indexes SQL.";
-    private final ChatOrchestrator chat;
-    private final RedisSessionStore sessions;
-    private final QueryAuditService history;
+    private final ChatOrchestrator chatOrchestrator;
+    private final RedisSessionStore redisSessionStore;
+    private final QueryAuditService queryAuditService;
 
     // Wires the session, query processing, and history services for the API.
     public ChatController(
-            ChatOrchestrator chat, RedisSessionStore sessions, QueryAuditService history) {
-        this.chat = chat;
-        this.sessions = sessions;
-        this.history = history;
+            ChatOrchestrator chatOrchestrator, RedisSessionStore redisSessionStore, QueryAuditService queryAuditService) {
+        this.chatOrchestrator = chatOrchestrator;
+        this.redisSessionStore = redisSessionStore;
+        this.queryAuditService = queryAuditService;
     }
 
     /**
@@ -74,46 +74,46 @@ public class ChatController {
     // Starts a session for the supplied user.
     @PostMapping("/sessions")
     public RedisSessionStore.Session create(@Valid @RequestBody User request) {
-        return sessions.create(request.userId());
+        return redisSessionStore.create(request.userId());
     }
 
     // Returns the saved messages for a session.
     @GetMapping("/sessions/{sessionId}/messages")
     public List<JsonNode> messages(@PathVariable UUID sessionId, @RequestParam String userId) {
-        return sessions.activity(userId, sessionId, "read", null);
+        return redisSessionStore.activity(userId, sessionId, "read", null);
     }
 
     // Closes the specified user session.
     @DeleteMapping("/sessions/{sessionId}")
     public void close(@PathVariable UUID sessionId, @RequestParam String userId) {
-        sessions.activity(userId, sessionId, "delete", null);
+        redisSessionStore.activity(userId, sessionId, "delete", null);
     }
 
     // Submits a question using a session and the requested cache setting.
     @PostMapping("/chat/query")
     public ChatOrchestrator.Response ask(@Valid @RequestBody Request request) {
-        return chat.ask(request.userId(), request.sessionId(), request.question(), null,
+        return chatOrchestrator.ask(request.userId(), request.sessionId(), request.question(), null,
                 !Boolean.FALSE.equals(request.readSemanticCache()));
     }
 
     // Submits a standalone guest question.
     @PostMapping("/chat/query/guest")
     public ChatOrchestrator.Response askAsGuest(@Valid @RequestBody Question request) {
-        return chat.askAsGuest(request.question(), !Boolean.FALSE.equals(request.readSemanticCache()));
+        return chatOrchestrator.askAsGuest(request.question(), !Boolean.FALSE.equals(request.readSemanticCache()));
     }
 
     // Returns one query execution from the caller's history.
     @GetMapping("/queries/{queryId}")
     public QueryAuditService.Execution get(
             @PathVariable UUID queryId, @RequestParam String userId) {
-        return history.get(queryId, userId);
+        return queryAuditService.get(queryId, userId);
     }
 
     // Submits a correction for a prior execution.
     @PostMapping("/queries/{queryId}/refine")
     public ChatOrchestrator.Response refine(
             @PathVariable UUID queryId, @Valid @RequestBody Refinement request) {
-        return chat.ask(request.userId(), request.sessionId(), request.correction(), queryId,
+        return chatOrchestrator.ask(request.userId(), request.sessionId(), request.correction(), queryId,
                 !Boolean.FALSE.equals(request.readSemanticCache()));
     }
 }

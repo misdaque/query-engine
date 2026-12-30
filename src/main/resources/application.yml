@@ -59,7 +59,7 @@ nl2sql:
     enabled: true
     exact-enabled: true
     top-k: 3
-    min-similarity: 0.90
+    min-similarity: 0.80
     example-retrieval-threshold: 0.80
   session:
     idle-ttl: 30m

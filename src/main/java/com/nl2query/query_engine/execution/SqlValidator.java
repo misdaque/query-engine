@@ -771,12 +771,16 @@ public class SqlValidator {
             simpleProjection = select.getJoins() == null
                     && select.getSelectItems().stream().allMatch(item -> item.getAlias() == null);
             String from = fromClause(select);
-            var expected = new StringBuilder("SELECT ").append(selectItems(select)).append(from);
+            boolean distinct = select.getDistinct() != null;
+            // Rebuild only plain DISTINCT. Any DISTINCT ON clause fails the full SQL comparison.
+            var expected = new StringBuilder(distinct ? "SELECT DISTINCT " : "SELECT ");
+            Set<String> distinctOrderKeys = distinct && select.getOrderByElements() != null ? new HashSet<>() : null;
+            expected.append(selectItems(select, distinctOrderKeys)).append(from);
             if (select.getWhere() != null)
                 expected.append(" WHERE ").append(condition(select.getWhere(), true));
             appendGrouping(select, expected);
             if (select.getOrderByElements() != null)
-                expected.append(" ORDER BY ").append(orderBy(select.getOrderByElements()));
+                expected.append(" ORDER BY ").append(orderBy(select.getOrderByElements(), distinctOrderKeys));
             var grouped = new HashSet<String>();
             if (select.getGroupBy() != null)
                 select.getGroupBy().getGroupByExpressions().forEach(e -> grouped.add(resolved.get(e)));
@@ -800,10 +804,13 @@ public class SqlValidator {
         }
 
         // Validates projections and records their unique output aliases.
-        private String selectItems(PlainSelect select) {
+        private String selectItems(PlainSelect select, Set<String> distinctOrderKeys) {
             var items = new StringJoiner(", ");
             for (var item : select.getSelectItems()) {
-                items.add(projection(item.getExpression()) + alias(item.getAlias()));
+                var expr = item.getExpression();
+                String value = projection(expr);
+                items.add(value + alias(item.getAlias()));
+                if (distinctOrderKeys != null) distinctOrderKeys.add(resolved.getOrDefault(expr, value));
                 if (item.getAlias() != null && !labels.add(item.getAlias().getName()))
                     throw new SqlCandidateException(Reason.GRAMMAR);
             }
@@ -824,11 +831,14 @@ public class SqlValidator {
         }
 
         // Validates ordering by a projection or a known output alias.
-        private String orderBy(List<OrderByElement> ordering) {
+        private String orderBy(List<OrderByElement> ordering, Set<String> distinctOrderKeys) {
             var order = new StringJoiner(", ");
             for (var o : ordering) {
                 var e = o.getExpression();
-                String value = labels.contains(e.toString()) ? e.toString() : projection(e);
+                boolean outputAlias = labels.contains(e.toString());
+                String value = outputAlias ? e.toString() : projection(e);
+                if (distinctOrderKeys != null && !outputAlias && !distinctOrderKeys.contains(resolved.getOrDefault(e, value)))
+                    throw new SqlCandidateException(Reason.GRAMMAR);
                 order.add(value + (o.isAscDescPresent() ? (o.isAsc() ? " ASC" : " DESC") : ""));
             }
             return order.toString();

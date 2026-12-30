@@ -506,6 +506,6 @@ The model receives the permitted primary keys and approved relationships. Each e
 | Count customers with delivered orders | `COUNT(DISTINCT customer_id)` on orders filtered by status | Avoids reading the customers table when no customer attributes are needed. |
 | Count marks for every student, including zero | `LEFT JOIN` and `COUNT(m.marks_id)` grouped by student ID | Unmatched students remain visible with a zero count. |
 
-The validator permits `DISTINCT` only inside `COUNT` on a single approved primary or foreign key. These query choices are guidance for the model. Validation checks the supported SQL grammar and permissions. It cannot establish that every valid query matches the user's intent.
+Top-level `SELECT DISTINCT` removes duplicate projected rows. For one row per entity, include its complete approved identity key with its display fields. With `SELECT DISTINCT`, order by projected expressions or their aliases. `DISTINCT ON` is unsupported. Inside aggregates, `DISTINCT` is supported only in `COUNT` on one approved primary or foreign key. These query choices are guidance for the model. Validation checks the supported SQL grammar and permissions. It cannot establish that every valid query matches the user's intent.
 
 This is a local proof of concept. Production work includes authentication, authorization, least-privilege deployment, background task recovery, full-text ranking, broader query semantics, cost estimates, distributed load testing and model quality evaluation. The 1,000 QPS goal is unmeasured.
